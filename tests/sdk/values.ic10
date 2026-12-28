@@ -1,0 +1,99 @@
+move r4 1
+move r0 0
+move r6 0
+move r1 0
+move r3 0
+move r2 0
+yield
+beq r0 2147483647 97
+l r5 d0 Temperature
+l r7 d1 Pressure
+add r5 r5 r7
+mul r5 r5 0.5
+sle r7 r6 r5
+select r6 r7 r5 r6
+add r6 r6 -20
+mul r7 r6 0.125
+add r1 r1 r7
+add r6 r6 r6
+add r6 r6 r1
+s db Setting r6
+add r6 r5 r5
+slt r7 r5 5
+select r7 r7 -1 r6
+sgt r8 r5 40
+select r7 r8 1.5 r7
+s d3 Setting r7
+and r4 r4 255
+beq r4 1 30
+slt r3 r3 r5
+s d3 On r3
+move r3 0.375
+bgt r5 40 38
+blt r5 5 34
+j 37
+move r4 1
+move r3 0
+j 39
+mul r3 r6 0.25
+move r4 0
+abs r6 r5
+sgt r7 r6 pinf
+slt r6 r6 pinf
+or r6 r6 r7
+seq r6 r6 0
+bnez r6 97
+bgt r5 -2147483649 47
+j 97
+blt r5 2147483648 49
+j 97
+add r0 r0 1
+trunc r6 r5
+div r7 r6 7
+trunc r7 r7
+mul r7 r7 7
+sub r6 r6 r7
+div r7 r5 3
+floor r7 r7
+add r6 r7 r6
+s d4 Setting r6
+mul r6 r0 31161
+mul r7 r0 7735
+mod r7 r7 65536
+mul r7 r7 65536
+add r6 r7 r6
+add r6 r6 2147483648
+mod r6 r6 4294967296
+sub r6 r6 2147483648
+sra r7 r6 28
+mod r7 r7 4294967296
+sra r6 r6 31
+mul r6 r6 4294967296
+add r6 r6 r7
+s d4 Mode r6
+mul r6 r0 0.25
+trunc r6 r6
+mul r6 r6 4
+sub r7 r0 r6
+move r9 1
+move r6 0
+move r8 r9
+beq r8 r7 90
+mul r9 r8 r0
+add r10 r9 0.5
+abs r10 r10
+bgt r10 2147483647.5 97
+add r6 r6 r9
+add r9 r6 0.5
+abs r9 r9
+bgt r9 2147483647.5 97
+beq r8 4 93
+add r9 r8 1
+beq r8 2147483647 97
+j 79
+s d5 Setting r6
+move r6 r2
+move r2 r5
+j 6
+yield
+j 97

@@ -1,0 +1,94 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Programs on virtual devices and in the emulator. Needs no LLVM.
+  sdk:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 tests/sdk.py
+
+  # The compiler, with the version of Swift that README.md names.
+  compiler:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 350
+    env:
+      CCACHE_MAXSIZE: 1G
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ccache cmake gcc g++ git ninja-build python3
+          # github.workspace is the path outside of the container.
+          echo "CCACHE_DIR=$PWD/build/ccache" >> "$GITHUB_ENV"
+
+      # The finished compiler, for changes that do not touch it.
+      - name: Look for the compiler in the cache
+        id: compiler
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/out/bin/clang*
+            build/out/lib/clang
+          key: compiler-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build.sh', 'patches/**', 'llvm/**', 'clang/**') }}
+
+      # Otherwise only what has changed is compiled again.
+      - name: Look for compiled parts in the cache
+        if: steps.compiler.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: build/ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: ccache-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build the compiler
+        if: steps.compiler.outputs.cache-hit != 'true'
+        run: scripts/build.sh
+
+      # Before the tests: a failed test must not cost another full build.
+      - name: Save the compiler
+        if: steps.compiler.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/out/bin/clang*
+            build/out/lib/clang
+          key: ${{ steps.compiler.outputs.cache-primary-key }}
+
+      - name: Save the compiled parts
+        if: steps.compiler.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: build/ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+
+      - name: Test the compiler
+        run: python3 tests/run.py --clang build/out/bin/clang --host-cc gcc --host-cxx g++
+
+      - name: Test the SDK
+        if: success() || failure()
+        env:
+          CC: gcc
+          CXX: g++
+        run: python3 tests/sdk.py --clang build/out/bin/clang

@@ -1,0 +1,24 @@
+yield
+l r0 d0 Vertical
+add r1 r0 90
+l r0 d0 Horizontal
+add r2 r0 0
+sdse r0 d2
+beqz r0 12
+l r0 d2 PrefabHash
+sb r0 Horizontal r2
+sb r0 Vertical r1
+lb r0 r0 Charge Sum
+j 13
+move r0 0
+sdse r3 d3
+beqz r3 20
+l r3 d3 PrefabHash
+sb r3 Horizontal r2
+sb r3 Vertical r1
+lb r1 r3 Charge Sum
+add r0 r0 r1
+sdse r1 d1
+beqz r1 0
+s d1 Setting r0
+j 0

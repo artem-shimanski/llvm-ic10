@@ -1,0 +1,125 @@
+name: Release
+
+# A tag such as v0.1.0 builds the packages and puts them into a draft of a
+# release, which waits for someone to publish it. A run by hand only builds the
+# packages: they are at the bottom of the page of the run.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+  # The packages must not need libraries that a user may not have.
+  CMAKE_FLAGS: >-
+    -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # In an old Ubuntu, because a program does not run with an older C library
+  # than the one it was built with.
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, platform: linux-x86_64 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64 }
+    runs-on: ${{ matrix.runner }}
+    container: ubuntu:22.04
+    timeout-minutes: 350
+    steps:
+      - name: Install tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            binutils ca-certificates cmake g++ gcc git ninja-build python3
+      - uses: actions/checkout@v7
+      - name: Build
+        run: CMAKE_FLAGS="$CMAKE_FLAGS -DLLVM_STATIC_LINK_CXX_STDLIB=ON" scripts/build.sh
+      - name: Package
+        run: python3 scripts/package.py --version "${VERSION#v}" --platform ${{ matrix.platform }}
+      # Swift for the chip is tested in tests.yml.
+      - name: Test
+        env:
+          SWIFTC: none
+        run: |
+          clang=$(echo "$PWD"/build/release/*/bin/clang)
+          python3 tests/run.py --clang "$clang"
+          python3 tests/sdk.py --clang "$clang"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform }}
+          path: build/release/*.tar.gz
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: CMAKE_FLAGS="$CMAKE_FLAGS -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0" scripts/build.sh
+      - name: Package
+        run: python3 scripts/package.py --version "${VERSION#v}" --platform macos-arm64
+      - name: Test
+        env:
+          SWIFTC: none
+        run: |
+          clang=$(echo "$PWD"/build/release/*/bin/clang)
+          python3 tests/run.py --clang "$clang"
+          python3 tests/sdk.py --clang "$clang"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64
+          path: build/release/*.tar.gz
+          if-no-files-found: error
+
+  # Only the compiler: the simulator needs fork, which Windows does not have.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        shell: cmd
+        env:
+          CC: cl
+          CXX: cl
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          set "CMAKE_FLAGS=%CMAKE_FLAGS% -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"
+          "%ProgramFiles%\Git\bin\bash.exe" scripts/build.sh
+      - name: Package and compile the samples
+        run: python scripts/package.py --version "${VERSION#v}" --platform windows-x86_64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x86_64
+          path: build/release/*.zip
+          if-no-files-found: error
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Create a draft of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd packages
+          sha256sum * > SHA256SUMS
+          gh release create "$VERSION" * --repo "$GITHUB_REPOSITORY" \
+            --draft --verify-tag --generate-notes --title "$VERSION"

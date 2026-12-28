@@ -1,0 +1,303 @@
+diff --git a/clang/lib/Basic/CMakeLists.txt b/clang/lib/Basic/CMakeLists.txt
+index 21851e79b..d801a1278 100644
+--- a/clang/lib/Basic/CMakeLists.txt
++++ b/clang/lib/Basic/CMakeLists.txt
+@@ -104,6 +104,7 @@ add_clang_library(clangBasic
+   Targets/CSKY.cpp
+   Targets/DirectX.cpp
+   Targets/Hexagon.cpp
++  Targets/IC10.cpp
+   Targets/Lanai.cpp
+   Targets/LoongArch.cpp
+   Targets/M68k.cpp
+diff --git a/clang/lib/Basic/Targets.cpp b/clang/lib/Basic/Targets.cpp
+index 8c01cfca8..c90b29b46 100644
+--- a/clang/lib/Basic/Targets.cpp
++++ b/clang/lib/Basic/Targets.cpp
+@@ -22,6 +22,7 @@
+ #include "Targets/CSKY.h"
+ #include "Targets/DirectX.h"
+ #include "Targets/Hexagon.h"
++#include "Targets/IC10.h"
+ #include "Targets/Lanai.h"
+ #include "Targets/LoongArch.h"
+ #include "Targets/M68k.h"
+@@ -132,6 +133,9 @@ std::unique_ptr<TargetInfo> AllocateTarget(const llvm::Triple &Triple,
+       return std::make_unique<H2TargetInfo<HexagonTargetInfo>>(Triple, Opts);
+     return std::make_unique<HexagonTargetInfo>(Triple, Opts);
+ 
++  case llvm::Triple::ic10:
++    return std::make_unique<IC10TargetInfo>(Triple, Opts);
++
+   case llvm::Triple::lanai:
+     return std::make_unique<LanaiTargetInfo>(Triple, Opts);
+ 
+diff --git a/clang/lib/CodeGen/BackendUtil.cpp b/clang/lib/CodeGen/BackendUtil.cpp
+index e3ae446fb..41891e5cd 100644
+--- a/clang/lib/CodeGen/BackendUtil.cpp
++++ b/clang/lib/CodeGen/BackendUtil.cpp
+@@ -1354,7 +1354,9 @@ void EmitAssemblyHelper::emitAssembly(BackendAction Action,
+ 
+   if (RequiresCodeGen && !TM)
+     return;
+-  if (TM)
++  // The layout of a module that was made for another target stays, as in LLVM
++  // 24: IC10PreparePass needs it.
++  if (TM && TheModule->getDataLayout().isDefault())
+     TheModule->setDataLayout(TM->createDataLayout());
+ 
+   // Before executing passes, print the final values of the LLVM options.
+diff --git a/clang/lib/CodeGen/CMakeLists.txt b/clang/lib/CodeGen/CMakeLists.txt
+index 853f038c4..c344becee 100644
+--- a/clang/lib/CodeGen/CMakeLists.txt
++++ b/clang/lib/CodeGen/CMakeLists.txt
+@@ -144,6 +144,7 @@ add_clang_library(clangCodeGen
+   Targets/CSKY.cpp
+   Targets/DirectX.cpp
+   Targets/Hexagon.cpp
++  Targets/IC10.cpp
+   Targets/Lanai.cpp
+   Targets/LoongArch.cpp
+   Targets/M68k.cpp
+diff --git a/clang/lib/CodeGen/CodeGenModule.cpp b/clang/lib/CodeGen/CodeGenModule.cpp
+index a910e5e0c..debec0a37 100644
+--- a/clang/lib/CodeGen/CodeGenModule.cpp
++++ b/clang/lib/CodeGen/CodeGenModule.cpp
+@@ -287,6 +287,8 @@ createTargetCodeGenInfo(CodeGenModule &CGM) {
+   }
+   case llvm::Triple::hexagon:
+     return createHexagonTargetCodeGenInfo(CGM);
++  case llvm::Triple::ic10:
++    return createIC10TargetCodeGenInfo(CGM);
+   case llvm::Triple::lanai:
+     return createLanaiTargetCodeGenInfo(CGM);
+   case llvm::Triple::r600:
+diff --git a/clang/lib/CodeGen/TargetInfo.h b/clang/lib/CodeGen/TargetInfo.h
+index 9405cf012..d644864fa 100644
+--- a/clang/lib/CodeGen/TargetInfo.h
++++ b/clang/lib/CodeGen/TargetInfo.h
+@@ -516,6 +516,9 @@ createCSKYTargetCodeGenInfo(CodeGenModule &CGM, unsigned FLen);
+ std::unique_ptr<TargetCodeGenInfo>
+ createHexagonTargetCodeGenInfo(CodeGenModule &CGM);
+ 
++std::unique_ptr<TargetCodeGenInfo>
++createIC10TargetCodeGenInfo(CodeGenModule &CGM);
++
+ std::unique_ptr<TargetCodeGenInfo>
+ createLanaiTargetCodeGenInfo(CodeGenModule &CGM);
+ 
+diff --git a/llvm/include/llvm/CodeGen/TargetPassConfig.h b/llvm/include/llvm/CodeGen/TargetPassConfig.h
+index 5e0e641a9..5e3789860 100644
+--- a/llvm/include/llvm/CodeGen/TargetPassConfig.h
++++ b/llvm/include/llvm/CodeGen/TargetPassConfig.h
+@@ -139,6 +139,9 @@ protected:
+   /// callers.
+   bool RequireCodeGenSCCOrder = false;
+ 
++  /// Enable LoopStrengthReduce. LLVM 24 has the same switch.
++  bool EnableLoopStrengthReduce = true;
++
+   /// Enable LoopTermFold immediately after LSR
+   bool EnableLoopTermFold = false;
+ 
+diff --git a/llvm/include/llvm/IR/RuntimeLibcalls.td b/llvm/include/llvm/IR/RuntimeLibcalls.td
+index d5f38b967..255faa3d5 100644
+--- a/llvm/include/llvm/IR/RuntimeLibcalls.td
++++ b/llvm/include/llvm/IR/RuntimeLibcalls.td
+@@ -2646,6 +2646,17 @@ def HexagonSystemLibrary
+     exp10f, exp10, exp10l_f128, __stack_chk_fail, __stack_chk_guard,
+     DefaultSafeStackGlobals)>;
+ 
++//===----------------------------------------------------------------------===//
++// IC10 Runtime Libcalls
++//===----------------------------------------------------------------------===//
++
++def isIC10 : RuntimeLibcallPredicate<"TT.getArch() == Triple::ic10">;
++
++// There is no library. These keep the memory intrinsics from being expanded to
++// loops over bytes, so that the target can copy whole cells.
++def IC10SystemLibrary
++    : SystemRuntimeLibrary<isIC10, (add memcpy, memmove, memset)>;
++
+ //===----------------------------------------------------------------------===//
+ // Lanai Runtime Libcalls
+ //===----------------------------------------------------------------------===//
+diff --git a/llvm/include/llvm/TargetParser/Triple.h b/llvm/include/llvm/TargetParser/Triple.h
+index c5af23252..7ea61fe87 100644
+--- a/llvm/include/llvm/TargetParser/Triple.h
++++ b/llvm/include/llvm/TargetParser/Triple.h
+@@ -109,6 +109,7 @@ public:
+     kalimba,        // Kalimba: generic kalimba
+     shave,          // SHAVE: Movidius vector VLIW processors
+     lanai,          // Lanai: Lanai 32-bit
++    ic10,           // IC10: programmable chip of the game Stationeers
+     wasm32,         // WebAssembly with 32-bit pointers
+     wasm64,         // WebAssembly with 64-bit pointers
+     renderscript32, // 32-bit RenderScript
+diff --git a/llvm/lib/Analysis/TargetLibraryInfo.cpp b/llvm/lib/Analysis/TargetLibraryInfo.cpp
+index 6b8f86139..cc7070b94 100644
+--- a/llvm/lib/Analysis/TargetLibraryInfo.cpp
++++ b/llvm/lib/Analysis/TargetLibraryInfo.cpp
+@@ -142,6 +142,19 @@ static void initializeLibCalls(TargetLibraryInfoImpl &TLI, const Triple &T,
+   TLI.setUnavailable(LibFunc_fputs_unlocked);
+   TLI.setUnavailable(LibFunc_fgets_unlocked);
+ 
++  // IC10 has no runtime library. Math functions map to instructions. Memory
++  // functions must not be formed from loops: a memory cell holds a whole value
++  // there, so writing bytes is not the same as writing the value made of them.
++  if (T.getArch() == Triple::ic10) {
++    TLI.setUnavailable(LibFunc_memcpy);
++    TLI.setUnavailable(LibFunc_memmove);
++    TLI.setUnavailable(LibFunc_memset);
++    TLI.setUnavailable(LibFunc_memset_pattern4);
++    TLI.setUnavailable(LibFunc_memset_pattern8);
++    TLI.setUnavailable(LibFunc_memset_pattern16);
++    return;
++  }
++
+   // There is really no runtime library on AMDGPU.
+   if (T.isAMDGPU()) {
+     TLI.disableAllFunctions();
+diff --git a/llvm/lib/CodeGen/TargetPassConfig.cpp b/llvm/lib/CodeGen/TargetPassConfig.cpp
+index 4996f5517..3771d428c 100644
+--- a/llvm/lib/CodeGen/TargetPassConfig.cpp
++++ b/llvm/lib/CodeGen/TargetPassConfig.cpp
+@@ -859,7 +859,7 @@ void TargetPassConfig::addIRPasses() {
+     addPass(createBasicAAWrapperPass());
+ 
+     // Run loop strength reduction before anything else.
+-    if (!DisableLSR) {
++    if (EnableLoopStrengthReduce && !DisableLSR) {
+       addPass(createCanonicalizeFreezeInLoopsPass());
+       addPass(createLoopStrengthReducePass());
+       if (EnableLoopTermFold)
+diff --git a/llvm/lib/TargetParser/TargetDataLayout.cpp b/llvm/lib/TargetParser/TargetDataLayout.cpp
+index 18f0c1390..9bc9f018f 100644
+--- a/llvm/lib/TargetParser/TargetDataLayout.cpp
++++ b/llvm/lib/TargetParser/TargetDataLayout.cpp
+@@ -497,6 +497,13 @@ static std::string computeSPIRVDataLayout(const Triple &TT) {
+          "v512:512-v1024:1024-n8:16:32:64-G1";
+ }
+ 
++static std::string computeIC10DataLayout() {
++  // Memory is the chip stack: 512 cells that each hold one double. An address
++  // is a cell index, so every value lives in the cell of its first byte and
++  // nothing needs alignment.
++  return "e-p:32:8-i16:8-i32:8-i64:8-f32:8-f64:8-n32-S8";
++}
++
+ static std::string computeLanaiDataLayout() {
+   // Data layout (keep in sync with clang/lib/Basic/Targets.cpp)
+   return "E"        // Big endian
+@@ -642,6 +649,8 @@ std::string Triple::computeDataLayout(StringRef ABIName) const {
+   case Triple::spirv32:
+   case Triple::spirv64:
+     return computeSPIRVDataLayout(*this);
++  case Triple::ic10:
++    return computeIC10DataLayout();
+   case Triple::lanai:
+     return computeLanaiDataLayout();
+   case Triple::wasm32:
+diff --git a/llvm/lib/TargetParser/Triple.cpp b/llvm/lib/TargetParser/Triple.cpp
+index 2e4fe7ce7..04150d82c 100644
+--- a/llvm/lib/TargetParser/Triple.cpp
++++ b/llvm/lib/TargetParser/Triple.cpp
+@@ -76,6 +76,8 @@ StringRef Triple::getArchTypeName(ArchType Kind) {
+     return "hsail";
+   case kalimba:
+     return "kalimba";
++  case ic10:
++    return "ic10";
+   case lanai:
+     return "lanai";
+   case loongarch32:
+@@ -389,6 +391,8 @@ StringRef Triple::getArchTypePrefix(ArchType Kind) {
+ 
+   case kalimba:
+     return "kalimba";
++  case ic10:
++    return "ic10";
+   case lanai:
+     return "lanai";
+   case shave:
+@@ -558,6 +562,7 @@ Triple::ArchType Triple::getArchTypeForLLVMName(StringRef Name) {
+       .Case("spirv64", spirv64)
+       .Case("kalimba", kalimba)
+       .Case("lanai", lanai)
++      .Case("ic10", ic10)
+       .Case("shave", shave)
+       .Case("wasm32", wasm32)
+       .Case("wasm64", wasm64)
+@@ -710,6 +715,7 @@ Triple::ArchType Triple::parseArch(StringRef ArchName) {
+                  Triple::spirv64)
+           .StartsWith("kalimba", Triple::kalimba)
+           .Case("lanai", Triple::lanai)
++          .Case("ic10", Triple::ic10)
+           .Case("renderscript32", Triple::renderscript32)
+           .Case("renderscript64", Triple::renderscript64)
+           .Case("shave", Triple::shave)
+@@ -1018,6 +1024,7 @@ static Triple::ObjectFormatType getDefaultFormat(const Triple &T) {
+   case Triple::hexagon:
+   case Triple::hsail64:
+   case Triple::hsail:
++  case Triple::ic10:
+   case Triple::kalimba:
+   case Triple::lanai:
+   case Triple::loongarch32:
+@@ -1792,6 +1799,7 @@ unsigned Triple::getArchPointerBitWidth(llvm::Triple::ArchType Arch) {
+   case llvm::Triple::hexagon:
+   case llvm::Triple::hsail:
+   case llvm::Triple::kalimba:
++  case llvm::Triple::ic10:
+   case llvm::Triple::lanai:
+   case llvm::Triple::loongarch32:
+   case llvm::Triple::m68k:
+@@ -1902,6 +1910,7 @@ Triple Triple::get32BitArchVariant() const {
+   case Triple::dxil:
+   case Triple::hexagon:
+   case Triple::hsail:
++  case Triple::ic10:
+   case Triple::kalimba:
+   case Triple::lanai:
+   case Triple::loongarch32:
+@@ -2002,6 +2011,7 @@ Triple Triple::get64BitArchVariant() const {
+   case Triple::csky:
+   case Triple::dxil:
+   case Triple::hexagon:
++  case Triple::ic10:
+   case Triple::kalimba:
+   case Triple::lanai:
+   case Triple::m68k:
+@@ -2128,6 +2138,7 @@ Triple Triple::getBigEndianArchVariant() const {
+   case Triple::hexagon:
+   case Triple::hsail64:
+   case Triple::hsail:
++  case Triple::ic10:
+   case Triple::kalimba:
+   case Triple::loongarch32:
+   case Triple::loongarch64:
+@@ -2266,6 +2277,7 @@ bool Triple::isLittleEndian() const {
+   case Triple::hexagon:
+   case Triple::hsail64:
+   case Triple::hsail:
++  case Triple::ic10:
+   case Triple::kalimba:
+   case Triple::loongarch32:
+   case Triple::loongarch64:
+diff --git a/llvm/lib/Transforms/Utils/SimplifyCFG.cpp b/llvm/lib/Transforms/Utils/SimplifyCFG.cpp
+index ca6ae94a9..b8aca41d3 100644
+--- a/llvm/lib/Transforms/Utils/SimplifyCFG.cpp
++++ b/llvm/lib/Transforms/Utils/SimplifyCFG.cpp
+@@ -3234,10 +3234,9 @@ bool SimplifyCFGOpt::speculativelyExecuteBB(CondBrInst *BI,
+   if (!Options.SpeculateBlocks)
+     return false;
+ 
+-  // Be conservative for now. FP select instruction can often be expensive.
++  // LLVM 24 has no exception for FCmpInst either. On IC10 all comparisons cost
++  // the same.
+   Value *BrCond = BI->getCondition();
+-  if (isa<FCmpInst>(BrCond))
+-    return false;
+ 
+   BasicBlock *BB = BI->getParent();
+   BasicBlock *EndBB = ThenBB->getTerminator()->getSuccessor(0);

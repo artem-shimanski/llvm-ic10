@@ -1,0 +1,19 @@
+move r0 12
+yield
+l r1 d2 Setting
+trunc r1 r1
+beq r1 6 8
+l r2 d1 Pressure
+s d3 Mode r2
+j 10
+l r2 d0 Temperature
+s d3 Setting r2
+sne r2 r1 6
+l r2 dr2 r1
+s d4 r0 r2
+move r2 3
+seq r3 r2 r1
+s dr2 On r3
+add r2 r2 1
+bne r2 6 14
+j 1

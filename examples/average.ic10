@@ -1,0 +1,32 @@
+move r1 0
+move r0 1
+add r2 r0 r1
+poke r2 0
+add r1 r1 8
+bne r1 128 2
+poke 129 0
+move r3 0
+move r2 0
+move r1 129
+mul r4 r3 8
+add r4 r0 r4
+yield
+l r5 d0 Pressure
+get r6 db r4
+sub r6 r5 r6
+add r2 r2 r6
+poke r1 r2
+poke r4 r5
+get r2 db r1
+mul r4 r2 0.0625
+s d1 Setting r4
+sgt r5 r4 120
+slt r4 r4 80
+or r4 r4 r5
+s d2 On r4
+add r3 r3 1
+mul r4 r3 0.0625
+trunc r4 r4
+mul r4 r4 -16
+add r3 r3 r4
+j 10

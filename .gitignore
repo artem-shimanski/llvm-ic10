@@ -1,0 +1,9 @@
+build/
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+.build/
+.swiftpm/
+# Notes for work on the project, not a part of it.
+/docs/

@@ -1,0 +1,49 @@
+yield
+l r0 d0 Temperature
+add r0 r0 1
+s db Setting r0
+ls r0 d0 1 Quantity
+ss d0 2 Quantity r0
+sdse r0 d0
+seq r0 r0 0
+select r0 r0 0 1
+sdse r1 d5
+seq r1 r1 0
+select r1 r1 0 1
+sub r0 r0 r1
+s d0 HasPort r0
+l r0 d1 ReferenceId
+s r0 On 1
+l r0 d0 ReferenceId
+l r0 r0 Temperature
+s d1 Copy r0
+sleep 1.2
+sb HASH("StructureBattery") Mode 3
+sbn HASH("StructureBattery") HASH("Main one") Lock 1
+lb r0 HASH("StructureBattery") Charge Average
+s db Average r0
+lb r0 HASH("StructureBattery") Charge Sum
+s db Sum r0
+lb r0 HASH("StructureBattery") Charge Minimum
+s db Minimum r0
+lb r0 HASH("StructureBattery") Charge Maximum
+s db Maximum r0
+lb r0 HASH("StructureBattery") Charge Count
+s db Count r0
+lbn r0 HASH("StructureBattery") HASH("Main one") Charge Sum
+s db Named r0
+lbs r0 HASH("StructureBattery") 0 Charge Sum
+s db Slots r0
+lb r0 HASH("StructureNone") Charge Average
+s db NoAverage r0
+lb r0 HASH("StructureNone") Charge Maximum
+s db NoMaximum r0
+sb HASH("StructureBattery") On 1
+l r0 d2 PrefabHash
+lb r0 r0 Charge Sum
+s db Hashed r0
+s db Hash HASH("Main one")
+rand r0
+s db Random r0
+yield
+j 47
