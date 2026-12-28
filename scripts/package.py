@@ -45,7 +45,8 @@ def copy(path, folder):
 
 
 def copy_compiler(clang, folder):
-    exe = ".exe" if clang.endswith(".exe") else ""
+    # Windows finds it as clang.EXE.
+    exe = ".exe" if clang.lower().endswith(".exe") else ""
     target = os.path.join(folder, "bin", "clang" + exe)
     os.makedirs(os.path.dirname(target))
     shutil.copy2(clang, target)  # the file, not the link to clang-23

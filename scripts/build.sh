@@ -46,10 +46,20 @@ head=$(git -C "$src" rev-parse -q --verify HEAD || true)
 if [ -z "$head" ]; then
   # Only the one commit, and of that only the directories that the build reads.
   echo "downloading LLVM $version"
-  git -C "$src" sparse-checkout set --no-cone \
-    /llvm/ /clang/ /cmake/ /third-party/ /libc/ \
-    '!/llvm/test/' '!/llvm/unittests/' '!/clang/test/' '!/clang/unittests/' \
-    '!/libc/test/'
+  # The list goes through stdin, because Git for Windows takes an argument such
+  # as /llvm/ for a path and changes it.
+  git -C "$src" sparse-checkout set --no-cone --stdin <<'EOF'
+/llvm/
+/clang/
+/cmake/
+/third-party/
+/libc/
+!/llvm/test/
+!/llvm/unittests/
+!/clang/test/
+!/clang/unittests/
+!/libc/test/
+EOF
   git -C "$src" fetch --depth 1 --filter=blob:none origin "$commit"
   git -C "$src" -c advice.detachedHead=false checkout -f "$commit"
 elif [ "$head" != "$commit" ]; then
