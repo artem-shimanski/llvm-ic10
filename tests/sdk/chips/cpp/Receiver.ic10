@@ -1,8 +1,7 @@
 yield
-sdse r0 d5
-beqz r0 23
+bdns d5 22
 get r0 d5 1
-bne r0 1756208173 23
+bne r0 1756208173 22
 get r0 d5 2
 get r1 d5 10
 get r2 d5 14
@@ -20,20 +19,20 @@ s d0 Mode r0
 and r0 r4 1
 s d0 Odd r0
 s d0 Half r5
-j 24
+j 23
 s d0 Number -1
 move r0 -1
 lbn r1 HASH("StructureCircuitHousing") HASH("Sender 1") ReferenceId Maximum
-blez r1 32
+blez r1 31
 getd r2 r1 1
-bne r2 1756208173 32
+bne r2 1756208173 31
 getd r0 r1 22
 getd r1 r1 30
 add r0 r0 r1
 s d1 Setting r0
 move r0 1
 lbn r1 HASH("StructureCircuitHousing") HASH("Nobody") ReferenceId Maximum
-blez r1 39
+blez r1 38
 getd r0 r1 1
 seq r0 r0 1756208173
 select r0 r0 0 1

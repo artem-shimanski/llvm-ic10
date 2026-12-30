@@ -260,6 +260,7 @@ Measure after every step with `wc -l`; the effect depends on the program.
 1. Do the same work once. Three sensors handled by three copies of a calculation took 29 lines, a call of one `__attribute__((noinline))` function 20, and a loop over the ports 15.
 2. Use batch writes and reads instead of one access per device.
 3. Use `-Os`. If no calculation can give NaN, add `-ffinite-math-only`: 29 lines became 23. Do not add it to a program that relies on what happens with NaN, such as an average over no devices.
+   Minimum, maximum and limits such as `x < 0 ? 0 : x > 100 ? 100 : x` get shorter with `-mllvm -ic10-fast-minmax`, for `swiftc.py` and `build.py` with `--fast-minmax`. The same condition: no NaN in them.
 4. Use `int` or `double` for counters, not `unsigned`: keeping it within 32 bits takes more lines at every step.
 5. In Swift, `--unchecked` for `swiftc.py` removes the checks for overflow: a small counter went from 22 lines to 10. Do that only if the numbers cannot get that large.
 6. Leave out conveniences: displays, statistics, optional devices. Ask the user which ones they can do without.

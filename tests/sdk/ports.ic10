@@ -1,0 +1,33 @@
+move r0 0
+yield
+add r0 r0 1
+s db Setting r0
+bdns d0 8
+l r1 d0 Setting
+s d4 Setting r1
+j 9
+s d4 Mode r0
+bdse d1 12
+bdse d3 12
+s d5 Mode r0
+move r1 0
+move r2 0
+sdse r3 dr2
+sne r3 r3 0
+add r1 r1 r3
+add r2 r2 1
+bne r2 4 14
+s d4 Count r1
+sdse r1 d2
+yield
+beqz r1 24
+s d5 Before r0
+sdse r1 d1
+beqz r1 27
+s d5 Now r1
+bdns db 1
+bdse d0 31
+yield
+bdns d0 29
+s d5 On 1
+j 1

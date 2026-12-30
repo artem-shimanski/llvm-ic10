@@ -47,6 +47,12 @@ def ic10_memcpy : SDNode<"IC10ISD::MEMCPY", SDT_Mem,
 // Destination, byte value, size in bytes.
 def ic10_memset : SDNode<"IC10ISD::MEMSET", SDT_Mem,
                          [SDNPHasChain, SDNPMayStore]>;
+// Value, minimum, maximum. Only for constant limits in the right order: the game
+// may treat others as an error.
+def ic10_clamp : SDNode<"IC10ISD::CLAMP",
+                        SDTypeProfile<1, 3, [SDTCisSameAs<0, 1>,
+                                             SDTCisSameAs<0, 2>,
+                                             SDTCisSameAs<0, 3>]>>;
 def ic10_br_cc : SDNode<"IC10ISD::BR_CC", SDT_BrCC, [SDNPHasChain]>;
 
 //===----------------------------------------------------------------------===//
@@ -134,6 +140,7 @@ foreach cc = ["eq", "ne", "lt", "le", "gt", "ge"] in
 def ISNAN : Unary<"snan">;
 def ISNOTNAN : Unary<"snanz">;
 def SELECT : Ternary<"select">;
+def CLAMP : Ternary<"clamp">;
 
 // Stack memory. $off is folded into the address when $base is a frame index.
 let mayLoad = 1 in
@@ -153,8 +160,9 @@ def POP : IC10Inst<(outs GPR:$rd), (ins), "pop $rd">;
 let isBranch = 1, isTerminator = 1 in {
   let isBarrier = 1 in
   def J : IC10Inst<(outs), (ins brtarget:$t), "j $t">;
-  // At most two lines, see IC10::CC.
-  let Size = 2 in
+  // At most two lines, see IC10::CC. A copy of a branch in place of a jump to it
+  // saves time, which does not count here, and takes one more line.
+  let Size = 2, isNotDuplicable = 1 in
   def BCC : IC10Inst<(outs), (ins VAL:$a, VAL:$b, i32imm:$cc, brtarget:$t),
                      "b.$cc $a $b $t">;
 }
@@ -197,6 +205,10 @@ class UnPat<SDPatternOperator op, ValueType vt, ComplexPattern v, Instruction I>
 class BinPat<SDPatternOperator op, ValueType vt, ComplexPattern v,
              Instruction I>
     : Pat<(vt (op (v vt:$a), (v vt:$b))), (I $a, $b)>;
+
+class ClampPat<ValueType vt, ComplexPattern v>
+    : Pat<(vt (ic10_clamp (v vt:$a), (v vt:$b), (v vt:$c))),
+          (CLAMP $a, $b, $c)>;
 
 // Condition codes that leave the NaN case open.
 multiclass CmpPats<ValueType vt, ComplexPattern v> {
@@ -242,8 +254,11 @@ multiclass FPPats<ValueType vt, ComplexPattern v> {
   def : Pat<(i32 (setole (v vt:$a), (v vt:$b))), (SLE $a, $b)>;
   def : Pat<(i32 (setogt (v vt:$a), (v vt:$b))), (SGT $a, $b)>;
   def : Pat<(i32 (setoge (v vt:$a), (v vt:$b))), (SGE $a, $b)>;
-  def : Pat<(i32 (setuo vt:$a, vt:$a)), (ISNAN VAL:$a)>;
-  def : Pat<(i32 (seto vt:$a, vt:$a)), (ISNOTNAN VAL:$a)>;
+  // Before the patterns with two operands, which count as more specific.
+  let AddedComplexity = 100 in {
+    def : Pat<(i32 (setuo vt:$a, vt:$a)), (ISNAN VAL:$a)>;
+    def : Pat<(i32 (seto vt:$a, vt:$a)), (ISNOTNAN VAL:$a)>;
+  }
   def : Pat<(i32 (setuo (v vt:$a), (v vt:$b))), (OR (ISNAN $a), (ISNAN $b))>;
   def : Pat<(i32 (seto (v vt:$a), (v vt:$b))), (AND (ISNOTNAN $a), (ISNOTNAN $b))>;
   def : Pat<(i32 (setone (v vt:$a), (v vt:$b))),
@@ -263,6 +278,7 @@ multiclass FPPats<ValueType vt, ComplexPattern v> {
 
   def : Pat<(vt (select (i32 (vi32 i32:$c)), (v vt:$a), (v vt:$b))),
             (SELECT $c, $a, $b)>;
+  def : ClampPat<vt, v>;
 }
 
 defm : FPPats<f64, vf64>;
@@ -280,6 +296,7 @@ def : BinPat<xor, i32, vi32, XOR>;
 def : BinPat<sra, i32, vi32, SRA>;
 def : BinPat<smin, i32, vi32, MIN>;
 def : BinPat<smax, i32, vi32, MAX>;
+def : ClampPat<i32, vi32>;
 def : UnPat<abs, i32, vi32, ABS>;
 def : BinPat<ptradd, i32, vi32, ADD>;
 def : Pat<(i32 (xor (vi32 i32:$a), -1)), (NOT $a)>;

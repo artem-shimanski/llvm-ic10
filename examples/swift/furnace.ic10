@@ -62,10 +62,10 @@ l r7 d3 Temperature
 l r8 d4 Temperature
 sub r5 r7 r9
 l r3 d4 Pressure
-blt r5 50 104
+blt r5 50 103
 sub r5 r9 r8
-blt r5 50 104
-blt r3 100 104
+blt r5 50 103
+blt r3 100 103
 l r10 d0 Temperature
 l r5 d0 RecipeHash
 l r11 d0 Mode
@@ -87,18 +87,17 @@ sub r8 r7 r8
 div r8 r10 r8
 mul r8 r7 r8
 sub r7 r9 r8
-beq r11 r2 106
+beq r11 r2 105
 slt r10 r7 r8
 select r8 r10 r7 r8
 mul r6 r6 -0.01
 blt r8 r6 95
-j 106
+j 105
 bgt r1 10 97
 j 7
 mul r3 r8 -500
 div r3 r3 r4
-sgt r4 r3 100
-select r3 r4 100 r3
+min r3 r3 100
 s d0 SettingOutput r3
 s db Setting 2
 j 7
@@ -117,8 +116,7 @@ sle r6 r4 r3
 select r6 r6 r3 r4
 l r7 d1 Maximum
 div r6 r7 r6
-sgt r7 r6 125
-select r6 r7 125 r6
+min r6 r6 125
 mul r4 r4 r6
 s d1 Setting r4
 mul r3 r3 r6

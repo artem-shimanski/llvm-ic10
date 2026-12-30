@@ -30,6 +30,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeIC10Target() {
   initializeIC10DAGToDAGISelLegacyPass(PR);
   initializeIC10DeviceCallsPass(PR);
   initializeIC10OverflowChecksPass(PR);
+  initializeIC10PortBranchesPass(PR);
   initializeIC10WidenBooleansPass(PR);
 }
 
@@ -99,6 +100,10 @@ public:
   bool addInstSelector() override {
     addPass(createIC10ISelDagLegacyPass(getTM<IC10TargetMachine>()));
     return false;
+  }
+  void addPreRegAlloc() override {
+    if (getOptLevel() != CodeGenOptLevel::None)
+      addPass(createIC10PortBranchesPass());
   }
 };
 } // namespace

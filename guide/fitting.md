@@ -15,7 +15,9 @@ Lines are usually what runs out first. The numbers in this guide come from small
 |---|---|
 | read or write a value of a device | 1 |
 | arithmetic, comparison, mathematics such as `sin` | 1 |
-| a condition with a jump | 1 or 2 |
+| a condition with a jump, also on `is_connected` | 1 or 2 |
+| the smaller or the larger of two numbers | 1 to 5, see [step 5](#5-flags-of-the-compiler) |
+| keeping a number between two constants | 1 to 3, see there |
 | a value in memory: an array, a variable that found no register | 1 for each access, and more to calculate the address |
 | keeping an `unsigned`, or an `int` that may overflow, within 32 bits | 3 |
 | a check of Swift for an overflow | 1 to 4 |
@@ -99,11 +101,22 @@ int main(void) {
 
 - `-Os` usually gives the shortest program. `-Oz` was never shorter for the programs of this guide.
 - `-ffinite-math-only` tells the compiler that no calculation gives NaN. The loop from step 2 went from 14 lines to 12, the program from step 3 from 9 to 7. Do not use it if the program relies on NaN, such as an average of no devices or a label that may be missing.
+- `-mllvm -ic10-fast-minmax` uses the instructions `min`, `max` and `clamp` everywhere. Without it the compiler does so only where the result is always the same. The flag changes the result if one of the numbers is NaN, and perhaps the sign of a zero. For `swiftc.py` and `build.py` it is `--fast-minmax`. The advanced furnace in `examples/swift` went from 125 lines to 121.
+
+  | | Lines without the flag | with it |
+  |---|---|---|
+  | `a < b ? a : b` | 2 | 1 |
+  | `x > 100 ? 100 : x` | 1 | 1 |
+  | `x < 0 ? 0 : x > 100 ? 100 : x` | 3 | 1 |
+  | `x < 1 ? 1 : x > 100 ? 100 : x` | 1 | 1 |
+  | `__builtin_fmin(__builtin_fmax(x, 0), 100)` | 3 | 1 |
+  | `__builtin_fmin(a, b)` | 5 | 1 |
+
 - `--unchecked` of `swiftc.py` removes the checks of Swift. It does not always help: without the check the compiler may have to keep the number within 32 bits, which takes lines as well. Of three small programs with counters none became shorter, and one became longer by 2 lines. Try `Double` first.
 
 ## 6. Leave something out
 
-Displays, statistics and optional devices are the first candidates. `is_connected` alone takes about two lines for each device.
+Displays, statistics and optional devices are the first candidates. `is_connected` alone takes a line for each device.
 
 ## 7. Take a second chip
 

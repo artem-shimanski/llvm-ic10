@@ -90,7 +90,7 @@ class Project:
                          (", and not in main" if self.main else ""))
 
     def compile(self, chip, out, clang=None, swift_compiler=None,
-                unchecked=False, flags=()):
+                unchecked=False, flags=(), fast_minmax=False):
         """Writes the program of one chip to the file `out`."""
         if chip not in self.chips:
             raise Failed(f"there is no chip {chip}, only " +
@@ -104,7 +104,7 @@ class Project:
                 f.write(f"func run() {{\n  var chip = {chip}()\n  chip.run()\n}}\n"
                         "run()\n")
             swiftc.build_chip(self.sources + [entry], out, clang,
-                              swift_compiler, unchecked)
+                              swift_compiler, unchecked, fast_minmax)
             return
         with_chips = {p for p, _ in self.chips.values()}
         files = [path] + [p for p in self.sources if p not in with_chips]
@@ -117,6 +117,7 @@ class Project:
             f.write(f"int main() {{ {body} }}\n")
         swiftc.run([clang or swiftc.CLANG, "--target=ic10", "-Os", "-S",
                     "-g", "-mllvm", "-ic10-project",
+                    *(swiftc.FAST_MINMAX if fast_minmax else ()),
                     "-I", INCLUDE, "-I", self.folder, *flags, entry, "-o", out])
 
 
@@ -132,6 +133,8 @@ def main(argv=None):
     ap.add_argument("--swiftc")
     ap.add_argument("--unchecked", action="store_true", help="Swift: leave out "
                     "the tests for overflow and the like, which stop the chip")
+    ap.add_argument("--fast-minmax", action="store_true", help="shorter code for "
+                    "minimum and maximum, if no value there can be NaN")
     ap.add_argument("--flag", action="append", default=[], metavar="FLAG",
                     help="C and C++: one more flag for clang, such as "
                     "--flag=-ffinite-math-only")
@@ -143,7 +146,7 @@ def main(argv=None):
         for chip in [args.chip] if args.chip else project.chips:
             out = os.path.join(folder, chip + ".ic10")
             project.compile(chip, out, args.clang, args.swiftc, args.unchecked,
-                            args.flag)
+                            args.flag, args.fast_minmax)
             with open(out) as f:
                 text = f.read()
             # The editor counts a line break as two characters.

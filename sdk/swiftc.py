@@ -26,6 +26,7 @@ MODULE = os.path.join(ROOT, "sdk", "swift")
 CLANG = os.path.join(ROOT, "bin", "clang")
 if not shutil.which(CLANG):
     CLANG = os.path.join(ROOT, "build", "out", "bin", "clang")
+FAST_MINMAX = ["-mllvm", "-ic10-fast-minmax"]
 # Int has 32 bits and nothing depends on the instruction set.
 BORROWED_TARGET = "riscv32-none-none-eabi"
 
@@ -77,7 +78,8 @@ def build_native(program, out, swiftc=None):
     return [obj, library]
 
 
-def build_chip(program, out, clang=None, swiftc=None, unchecked=False):
+def build_chip(program, out, clang=None, swiftc=None, unchecked=False,
+               fast_minmax=False):
     """Writes the IC10 program to the file `out`. `program` is a file or, for a
     chip of a project, a list of files."""
     build = os.path.join(ROOT, "build", "swift-chip")
@@ -92,7 +94,7 @@ def build_chip(program, out, clang=None, swiftc=None, unchecked=False):
     run(cmd + ["-I", build, "-module-name", "Program", "-emit-irgen", *files,
                "-o", ir])
     run([clang or CLANG, "--target=ic10", "-Os", "-S", "-Wno-override-module",
-         "-x", "ir", ir, "-o", out])
+         *(FAST_MINMAX if fast_minmax else ()), "-x", "ir", ir, "-o", out])
 
 
 def main():
@@ -105,6 +107,8 @@ def main():
                     "release package or build/out/bin/clang")
     ap.add_argument("--unchecked", action="store_true", help="leave out the "
                     "tests for overflow and the like, which stop the chip")
+    ap.add_argument("--fast-minmax", action="store_true", help="shorter code for "
+                    "minimum and maximum, if no value there can be NaN")
     ap.add_argument("--chip", metavar="NAME", help="only this chip of a project")
     args = ap.parse_args()
     if os.path.isdir(args.program):
@@ -114,7 +118,8 @@ def main():
         ap.error("--chip needs the folder of a project")
     out = args.o or os.path.splitext(args.program)[0] + ".ic10"
     try:
-        build_chip(args.program, out, args.clang, args.swiftc, args.unchecked)
+        build_chip(args.program, out, args.clang, args.swiftc, args.unchecked,
+                   args.fast_minmax)
     except Failed as e:
         sys.exit(f"swiftc.py: {e}")
 

@@ -37,7 +37,11 @@ enum CondCode : unsigned {
   NLE,
   NGT,
   NaN,
-  NotNaN
+  NotNaN,
+  /// Something is on a port, or nothing. The first operand is the port: a
+  /// register, a number, or -1 for the housing. The second one is unused.
+  Connected,
+  NotConnected
 };
 /// Set when neither operand can be NaN, which makes GE the inverse of LT.
 constexpr unsigned NoNaNs = 16;
@@ -64,6 +68,10 @@ inline unsigned getOpposite(unsigned Code) {
     return NotNaN;
   case NotNaN:
     return NaN;
+  case Connected:
+    return NotConnected;
+  case NotConnected:
+    return Connected;
   }
   llvm_unreachable("invalid IC10 condition code");
 }

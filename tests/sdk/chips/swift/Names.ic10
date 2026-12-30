@@ -15,7 +15,6 @@ sgt r0 r0 0
 s d0 Nobody r0
 lbn r0 HASH("StructureWallLight") HASH("Nobody") Setting Average
 snanz r0 r0
-and r0 r0 r0
 select r0 r0 0 1
 s d0 Value r0
 move r0 0
@@ -23,5 +22,4 @@ beq r0 2 0
 add r1 r0 1
 s dr1 Setting r0
 move r0 r1
-beq r0 2 0
-j 22
+j 20

@@ -187,6 +187,12 @@ class Chip:
         elif op == "select":
             expect(4)
             r[self.reg(a[0])] = v(a[2]) if v(a[1]) != 0 else v(a[3])
+        elif op == "clamp":
+            expect(4)
+            x, low, high = v(a[1]), v(a[2]), v(a[3])
+            if not low <= high:
+                raise Fault("the limits of clamp are in the wrong order")
+            r[self.reg(a[0])] = low if x < low else high if x > high else x
         elif op[0] == "s" and op[1:] in COMPARE:
             expect(3)
             r[self.reg(a[0])] = float(COMPARE[op[1:]](v(a[1]), v(a[2])))

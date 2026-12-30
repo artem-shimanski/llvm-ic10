@@ -1,9 +1,8 @@
 move r0 0
 yield
-sdse r1 d5
-beqz r1 6
+bdns d5 5
 get r1 d5 1
-beq r1 1722617185 9
+beq r1 1722617185 8
 sbn HASH("StructureVolumePump") HASH("Hot Pump") On 0
 sbn HASH("StructureVolumePump") HASH("Cold Pump") On 0
 j 1
@@ -15,7 +14,7 @@ add r5 r4 10
 move r2 1
 l r3 d0 Pressure
 l r6 d0 Temperature
-blt r5 r6 23
+blt r5 r6 22
 add r2 r4 -10
 l r4 d0 Temperature
 slt r2 r4 r2

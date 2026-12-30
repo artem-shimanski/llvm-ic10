@@ -7,6 +7,7 @@ import argparse
 import math
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -42,15 +43,30 @@ def same(a, b):
     return a == b or abs(a - b) <= 1e-13 * max(abs(a), abs(b))
 
 
+def options(name):
+    """What a test asks for in a comment of its own: more flags for the chip and
+    instructions that must be in the program at -Os."""
+    with open(os.path.join(HERE, "run", name)) as f:
+        text = f.read()
+    return [w[1].split() if (w := re.search(rf"^/\* {key}: (.*) \*/$", text, re.M))
+            else [] for key in ("flags", "instructions")]
+
+
 def check(args, name, level, expected, inputs, tmp):
     src = os.path.join(HERE, "run", name)
     out = os.path.join(tmp, f"{name}{level}.ic10")
-    p = subprocess.run([args.clang, "--target=ic10", level, "-S", "-o", out,
-                        "-I", HERE, src], capture_output=True, text=True)
+    flags, instructions = options(name)
+    p = subprocess.run([args.clang, "--target=ic10", level, *flags, "-S", "-o",
+                        out, "-I", HERE, src], capture_output=True, text=True)
     if p.returncode:
         return f"does not compile\n{p.stderr[-1500:]}"
     text = open(out).read()
     lines = text.count("\n")
+    if level == "-Os":
+        used = {line.split()[0] for line in text.splitlines()}
+        for word in instructions:
+            if (word.lstrip("!") in used) == word.startswith("!"):
+                return f"instructions: expected {word}\n{text}"
     for want, vec in zip(expected, inputs):
         ports = {f"d{i}": {"Setting": x} for i, x in enumerate(vec)}
         try:

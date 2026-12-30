@@ -85,6 +85,8 @@ class SimChip(Chip):
             "ss": (4, lambda: ask("set", dev(a[0]), v(a[1]), a[2], v(a[3]))),
             "sdse": (2, lambda: ask("connected", dev(a[1]))),
             "sdns": (2, lambda: 1 - ask("connected", dev(a[1]))),
+            "bdse": (2, lambda: ask("connected", dev(a[0]))),
+            "bdns": (2, lambda: 1 - ask("connected", dev(a[0]))),
             "lb": (4, lambda: ask("batchget", v(a[1]), "-", "-", a[2], a[3])),
             "lbn": (5, lambda: ask("batchget", v(a[1]), v(a[2]), "-", a[3],
                                    a[4])),
@@ -111,7 +113,10 @@ class SimChip(Chip):
         result = run()
         if op == "sleep":
             return result
-        if op not in ("s", "ss", "sb", "sbn", "put", "putd"):
+        if op in ("bdse", "bdns"):
+            if result:
+                self.pc = int(v(a[1]))
+        elif op not in ("s", "ss", "sb", "sbn", "put", "putd"):
             self.regs[self.reg(a[0])] = float(result)
         return None
 

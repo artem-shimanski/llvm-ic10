@@ -22,6 +22,7 @@ add_llvm_target(IC10CodeGen
   IC10ISelLowering.cpp
   IC10Links.cpp
   IC10OverflowChecks.cpp
+  IC10PortBranches.cpp
   IC10RegisterInfo.cpp
   IC10SelectionDAGInfo.cpp
   IC10Subtarget.cpp

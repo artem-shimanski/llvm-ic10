@@ -340,6 +340,11 @@ void IC10AsmPrinter::emitBranch(const MachineInstr &MI) {
   };
   if (CC == NaN) {
     addLine("bnan", {value(*A), Target});
+  } else if (CC == Connected || CC == NotConnected) {
+    std::string Port = A->isReg()        ? "d" + value(*A).Str
+                       : A->getImm() < 0 ? "db"
+                                         : "d" + itostr(A->getImm());
+    addLine(CC == Connected ? "bdse" : "bdns", {StringRef(Port), Target});
   } else {
     if (IsZero(*A) && !IsZero(*B)) {
       std::swap(A, B);

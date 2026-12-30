@@ -45,12 +45,14 @@ bool isIC10EntryFunction(const Function &F);
 FunctionPass *createIC10ISelDagLegacyPass(IC10TargetMachine &TM);
 ModulePass *createIC10DeviceCallsPass();
 FunctionPass *createIC10OverflowChecksPass();
+FunctionPass *createIC10PortBranchesPass();
 FunctionPass *createIC10WidenBooleansPass();
 
 void initializeIC10AsmPrinterPass(PassRegistry &);
 void initializeIC10DAGToDAGISelLegacyPass(PassRegistry &);
 void initializeIC10DeviceCallsPass(PassRegistry &);
 void initializeIC10OverflowChecksPass(PassRegistry &);
+void initializeIC10PortBranchesPass(PassRegistry &);
 void initializeIC10WidenBooleansPass(PassRegistry &);
 } // namespace llvm
 

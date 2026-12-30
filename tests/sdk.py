@@ -29,7 +29,8 @@ SAME = [("examples/thermostat.c", "tests/sdk/thermostat.sim.c"),
         ("examples/average.cpp", "tests/sdk/average.sim.cpp"),
         ("tests/sdk/macros.c", "tests/sdk/macros.sim.c"),
         ("tests/sdk/functions.c", "tests/sdk/macros.sim.c"),
-        ("tests/sdk/run_time.c", None)]
+        ("tests/sdk/run_time.c", None),
+        ("tests/sdk/ports.c", None)]
 SWIFT = [("examples/swift/thermostat.swift", "tests/sdk/thermostat.sim.c"),
          ("examples/swift/thermostat.swift", None),
          ("tests/sdk/devices.swift", "tests/sdk/macros.sim.c"),

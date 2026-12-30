@@ -16,12 +16,18 @@
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/KnownBits.h"
 #include <cmath>
 
 using namespace llvm;
 
 #define DEBUG_TYPE "ic10-lower"
+
+static cl::opt<bool> FastMinMax(
+    "ic10-fast-minmax", cl::Hidden,
+    cl::desc("Use min and max even if the result differs for NaN, or in the "
+             "sign of zero"));
 
 #define GET_CALLING_CONV_IMPL
 #include "IC10GenCallingConv.inc"
@@ -92,8 +98,9 @@ IC10TargetLowering::IC10TargetLowering(const TargetMachine &TM,
   setLoadExtAction(ISD::EXTLOAD, MVT::f64, MVT::f32, Expand);
   setTruncStoreAction(MVT::f64, MVT::f32, Expand);
 
-  setTargetDAGCombine(
-      {ISD::SINT_TO_FP, ISD::AND, ISD::STORE, ISD::SELECT, ISD::TRUNCATE});
+  setTargetDAGCombine({ISD::SINT_TO_FP, ISD::AND, ISD::STORE, ISD::SELECT,
+                       ISD::TRUNCATE, ISD::SMIN, ISD::SMAX, ISD::FMINIMUM,
+                       ISD::FMAXIMUM});
 
   // Never fall back to a jump table: it has nowhere to live.
   setMinimumJumpTableEntries(UINT_MAX);
@@ -328,6 +335,168 @@ static SDValue combineAndNot(SDNode *N, SelectionDAG &DAG) {
   return SDValue();
 }
 
+static bool isNonZeroConstant(SDValue V) {
+  auto *C = dyn_cast<ConstantFPSDNode>(V);
+  return C && !C->isZero();
+}
+
+/// a < b ? a : b and the like take two lines, `min` takes one. But it gives NaN
+/// if either of them is NaN, while the comparison is then false.
+static SDValue combineSelectToMinMax(SDNode *N, SelectionDAG &DAG) {
+  SDValue Cond = N->getOperand(0), T = N->getOperand(1), F = N->getOperand(2);
+  EVT VT = N->getValueType(0);
+  if (!VT.isFloatingPoint() || Cond.getOpcode() != ISD::SETCC)
+    return SDValue();
+  SDValue L = Cond.getOperand(0), R = Cond.getOperand(1);
+  ISD::CondCode CC = cast<CondCodeSDNode>(Cond.getOperand(2))->get();
+  if (L == F && R == T) {
+    std::swap(L, R);
+    CC = ISD::getSetCCSwappedOperands(CC);
+  }
+  if (L != T || R != F)
+    return SDValue();
+
+  bool IsMin, OnNaN; // The result of the comparison with NaN.
+  switch (CC) {
+  case ISD::SETLT:
+  case ISD::SETLE:
+  case ISD::SETOLT:
+  case ISD::SETOLE:
+    IsMin = true, OnNaN = false;
+    break;
+  case ISD::SETGT:
+  case ISD::SETGE:
+  case ISD::SETOGT:
+  case ISD::SETOGE:
+    IsMin = false, OnNaN = false;
+    break;
+  case ISD::SETULT:
+  case ISD::SETULE:
+    IsMin = true, OnNaN = true;
+    break;
+  case ISD::SETUGT:
+  case ISD::SETUGE:
+    IsMin = false, OnNaN = true;
+    break;
+  default:
+    return SDValue();
+  }
+  SDNodeFlags Flags = N->getFlags();
+  // The value that is not selected must not be the only NaN.
+  bool NoNaNs = FastMinMax || Flags.hasNoNaNs() ||
+                Cond->getFlags().hasNoNaNs() || CC >= ISD::SETFALSE2 ||
+                DAG.isKnownNeverNaN(OnNaN ? F : T);
+  // 0 and -0 are equal, so the comparison does not choose the right one.
+  bool NoZeros = FastMinMax || Flags.hasNoSignedZeros() ||
+                 isNonZeroConstant(T) || isNonZeroConstant(F);
+  if (!NoNaNs || !NoZeros)
+    return SDValue();
+  Flags.setNoSignedZeros(true);
+  return DAG.getNode(IsMin ? ISD::FMINIMUM : ISD::FMAXIMUM, SDLoc(N), VT, T, F,
+                     Flags);
+}
+
+/// x < low ? low : min(x, high) is max(min(x, high), low) if low is not above
+/// high, and the same for the other limit. combineClamp does the rest.
+static SDValue combineSelectOfLimit(SDNode *N, SelectionDAG &DAG) {
+  SDValue Cond = N->getOperand(0), T = N->getOperand(1), F = N->getOperand(2);
+  EVT VT = N->getValueType(0);
+  if (!VT.isFloatingPoint() || Cond.getOpcode() != ISD::SETCC)
+    return SDValue();
+  SDValue X = Cond.getOperand(0), Limit = Cond.getOperand(1);
+  ISD::CondCode CC = cast<CondCodeSDNode>(Cond.getOperand(2))->get();
+  if (T != Limit) { // The condition for the limit, not for the rest.
+    std::swap(T, F);
+    CC = ISD::getSetCCInverse(CC, X.getValueType());
+  }
+  auto *C = dyn_cast<ConstantFPSDNode>(Limit);
+  if (T != Limit || !C || C->isNaN() || !F.hasOneUse())
+    return SDValue();
+
+  bool IsLow = is_contained({ISD::SETLT, ISD::SETLE, ISD::SETOLT, ISD::SETOLE,
+                             ISD::SETULT, ISD::SETULE},
+                            CC);
+  if (!IsLow && !is_contained({ISD::SETGT, ISD::SETGE, ISD::SETOGT, ISD::SETOGE,
+                               ISD::SETUGT, ISD::SETUGE},
+                              CC))
+    return SDValue();
+  if (F.getOpcode() != (IsLow ? ISD::FMINIMUM : ISD::FMAXIMUM))
+    return SDValue();
+  SDValue A = F.getOperand(0), B = F.getOperand(1);
+  if (A != X)
+    std::swap(A, B);
+  auto *Other = dyn_cast<ConstantFPSDNode>(B);
+  if (A != X || !Other || Other->isNaN() ||
+      (IsLow ? C->getValueAPF() > Other->getValueAPF()
+             : C->getValueAPF() < Other->getValueAPF()))
+    return SDValue();
+
+  SDNodeFlags Flags = N->getFlags();
+  bool LimitForNaN =
+      is_contained({ISD::SETULT, ISD::SETULE, ISD::SETUGT, ISD::SETUGE}, CC);
+  if (LimitForNaN && !FastMinMax && !Flags.hasNoNaNs() &&
+      !Cond->getFlags().hasNoNaNs() && !DAG.isKnownNeverNaN(X))
+    return SDValue();
+  if (C->isZero() && !FastMinMax && !Flags.hasNoSignedZeros())
+    return SDValue();
+  Flags.setNoSignedZeros(true);
+  return DAG.getNode(IsLow ? ISD::FMAXIMUM : ISD::FMINIMUM, SDLoc(N), VT, F, T,
+                     Flags);
+}
+
+/// min(max(x, low), high) for constants. The order does not matter if low is
+/// not above high, and a NaN stays in both cases.
+static SDValue combineClamp(SDNode *N, SelectionDAG &DAG) {
+  unsigned Opc = N->getOpcode(), Inner;
+  switch (Opc) {
+  case ISD::SMIN:
+    Inner = ISD::SMAX;
+    break;
+  case ISD::SMAX:
+    Inner = ISD::SMIN;
+    break;
+  case ISD::FMINIMUM:
+    Inner = ISD::FMAXIMUM;
+    break;
+  default:
+    Inner = ISD::FMINIMUM;
+    break;
+  }
+  EVT VT = N->getValueType(0);
+  SDValue M = N->getOperand(0), Low = N->getOperand(1);
+  if (M.getOpcode() != Inner)
+    std::swap(M, Low);
+  if (M.getOpcode() != Inner || !M.hasOneUse())
+    return SDValue();
+  SDValue X = M.getOperand(0), High = M.getOperand(1);
+  if (isa<ConstantSDNode, ConstantFPSDNode>(X))
+    std::swap(X, High);
+  if (Opc == ISD::SMIN || Opc == ISD::FMINIMUM)
+    std::swap(Low, High);
+
+  if (VT == MVT::i32) {
+    auto *L = dyn_cast<ConstantSDNode>(Low),
+         *H = dyn_cast<ConstantSDNode>(High);
+    if (!L || !H || L->getSExtValue() > H->getSExtValue())
+      return SDValue();
+  } else {
+    auto *L = dyn_cast<ConstantFPSDNode>(Low);
+    auto *H = dyn_cast<ConstantFPSDNode>(High);
+    if (!L || !H || L->isNaN() || H->isNaN() ||
+        L->getValueAPF() > H->getValueAPF())
+      return SDValue();
+    // The game may return -0 for a limit of 0.
+    auto IgnoresZeroSign = [](SDValue Limit, SDNode *Node) {
+      return isNonZeroConstant(Limit) || Node->getFlags().hasNoSignedZeros();
+    };
+    bool OuterIsLow = Opc == ISD::FMAXIMUM;
+    if (!IgnoresZeroSign(OuterIsLow ? Low : High, N) ||
+        !IgnoresZeroSign(OuterIsLow ? High : Low, M.getNode()))
+      return SDValue();
+  }
+  return DAG.getNode(IC10ISD::CLAMP, SDLoc(N), VT, X, Low, High);
+}
+
 SDValue IC10TargetLowering::PerformDAGCombine(SDNode *N,
                                               DAGCombinerInfo &DCI) const {
   SelectionDAG &DAG = DCI.DAG;
@@ -377,7 +546,16 @@ SDValue IC10TargetLowering::PerformDAGCombine(SDNode *N,
                     DAG.getValueType(MVT::i1));
     return DAG.getNode(ISD::TRUNCATE, DL, MVT::i1, X);
   }
+  case ISD::SMIN:
+  case ISD::SMAX:
+  case ISD::FMINIMUM:
+  case ISD::FMAXIMUM:
+    return combineClamp(N, DAG);
   case ISD::SELECT: {
+    if (SDValue V = combineSelectToMinMax(N, DAG))
+      return V;
+    if (SDValue V = combineSelectOfLimit(N, DAG))
+      return V;
     // The condition is the result already.
     SDValue Cond = N->getOperand(0);
     auto *T = dyn_cast<ConstantFPSDNode>(N->getOperand(1));
@@ -628,13 +806,29 @@ static SDValue lowerMinMaxNum(SDValue Op, SelectionDAG &DAG) {
   SDValue L = Op.getOperand(0), R = Op.getOperand(1);
   bool IsMin =
       Op.getOpcode() == ISD::FMINNUM || Op.getOpcode() == ISD::FMINIMUMNUM;
-  SDValue V = DAG.getNode(IsMin ? ISD::FMINIMUM : ISD::FMAXIMUM, DL, VT, L, R);
-  if (Op->getFlags().hasNoNaNs())
+  // One comparison is enough if only one side can be NaN.
+  bool LNever = DAG.isKnownNeverNaN(L), RNever = DAG.isKnownNeverNaN(R);
+  bool NoNaNs = FastMinMax || Op->getFlags().hasNoNaNs();
+  if (!NoNaNs && LNever != RNever) {
+    if (LNever)
+      std::swap(L, R);
+    return DAG.getSelect(
+        DL, VT,
+        DAG.getSetCC(DL, MVT::i32, L, R, IsMin ? ISD::SETOLT : ISD::SETOGT), L,
+        R);
+  }
+  // C leaves the sign of a zero open.
+  SDNodeFlags Flags = Op->getFlags();
+  if (Op.getOpcode() == ISD::FMINNUM || Op.getOpcode() == ISD::FMAXNUM)
+    Flags.setNoSignedZeros(true);
+  SDValue V =
+      DAG.getNode(IsMin ? ISD::FMINIMUM : ISD::FMAXIMUM, DL, VT, L, R, Flags);
+  if (NoNaNs)
     return V;
-  if (!DAG.isKnownNeverNaN(R))
+  if (!RNever)
     V = DAG.getSelect(DL, VT, DAG.getSetCC(DL, MVT::i32, R, R, ISD::SETUO), L,
                       V);
-  if (!DAG.isKnownNeverNaN(L))
+  if (!LNever)
     V = DAG.getSelect(DL, VT, DAG.getSetCC(DL, MVT::i32, L, L, ISD::SETUO), R,
                       V);
   return V;
