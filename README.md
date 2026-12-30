@@ -20,7 +20,7 @@ You can also [run a program without the game](#running-without-the-game) on virt
 
 ## Download
 
-[Releases](../../releases) have packages for macOS (Apple silicon), Linux (x86-64 and ARM64, glibc 2.35 or later, such as Ubuntu 22.04) and Windows (x86-64). Unpack one and run the commands below in its folder:
+[Releases](../../releases) have packages for macOS (Apple silicon), Linux (x86-64, glibc 2.35 or later, such as Ubuntu 22.04) and Windows (x86-64). Unpack one and run the commands below in its folder:
 
 ```sh
 bin/clang --target=ic10 -Os -S -I include examples/thermostat.c -o thermostat.ic10
