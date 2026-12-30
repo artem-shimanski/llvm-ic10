@@ -1,0 +1,27 @@
+move r0 0
+yield
+beq r0 2147483647 25
+add r0 r0 1
+blt r0 4 1
+l r1 d0 Setting
+l r2 d0 Setting
+poke 1 0
+poke 2 r1
+mul r1 r0 -1
+poke 10 r1
+mod r1 r0 4294967296
+mod r1 r1 3
+seq r3 r1 0
+seq r1 r1 1
+select r1 r1 1 2
+select r1 r3 0 r1
+poke 14 r1
+and r1 r0 1
+poke 15 r1
+mul r1 r2 10
+poke 18 r1
+poke 26 7
+poke 1 1414510169
+j 1
+yield
+j 25

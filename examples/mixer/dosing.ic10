@@ -1,0 +1,29 @@
+move r0 0
+yield
+sdse r1 d5
+beqz r1 6
+get r1 d5 1
+beq r1 1960080109 9
+sbn HASH("StructureVolumePump") HASH("Hot Pump") On 0
+sbn HASH("StructureVolumePump") HASH("Cold Pump") On 0
+j 1
+get r1 d5 2
+get r2 d5 10
+get r3 d5 18
+s d1 Open r3
+add r3 r2 10
+l r4 d0 Pressure
+l r5 d0 Temperature
+sgt r3 r5 r3
+add r2 r2 -10
+slt r2 r5 r2
+select r0 r2 0 r0
+select r0 r3 1 r0
+seq r2 r0 0
+slt r1 r4 r1
+select r2 r1 r2 0
+sbn HASH("StructureVolumePump") HASH("Hot Pump") On r2
+sne r2 r0 0
+and r1 r1 r2
+sbn HASH("StructureVolumePump") HASH("Cold Pump") On r1
+j 1

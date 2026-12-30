@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 /* The macros of ic10.h for a native (x86, ARM) build. Do not include directly.
  *
- * Every access goes to the virtual devices of ic10_sim.h. Include standard headers before ic10.h: it defines macros such
- * as sleep and random, on the chip as well. */
+ * Every access goes to the virtual devices of ic10_sim.h. Include standard
+ * headers before ic10.h: it defines macros such as sleep and random, on the chip
+ * as well. */
 #ifndef IC10_NATIVE_H
 #define IC10_NATIVE_H
 
@@ -36,7 +37,8 @@ void ic10_unsupported(const char *file, int line, const char *text);
  * the real entry point belongs to the simulator. */
 #define IC10_STRING_(x) #x
 #define IC10_STRING(x) IC10_STRING_(x)
-#ifndef IC10_RUNTIME
+/* In a project main is the simulation, and the chips have other names. */
+#if !defined(IC10_RUNTIME) && !defined(IC10_PROJECT)
 int main(void) __asm__(IC10_STRING(__USER_LABEL_PREFIX__) "ic10_main");
 #endif
 
@@ -71,6 +73,10 @@ int main(void) __asm__(IC10_STRING(__USER_LABEL_PREFIX__) "ic10_main");
 #define store_batch_named(prefab, name, type, value)                           \
   ic10_store_batch(IC10_AT, ic10_hash("" prefab ""), "" name "", #type,        \
                    (double)(value))
+#define load_named(prefab, name, type)                                         \
+  load_batch_named(prefab, name, type, Average)
+#define store_named(prefab, name, type, value)                                 \
+  store_batch_named(prefab, name, type, value)
 #define load_batch_slot(prefab, slot, type, mode)                              \
   ic10_load_batch(IC10_AT, ic10_hash("" prefab ""), 0, (double)(slot), #type,  \
                   #mode)

@@ -12,12 +12,31 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
 from ic10emu import Chip, Fault
 
 LINES_PER_TICK = 128
+chip = None
+
+
+def read_line():
+    """The next line that is not about the stack. The simulator asks for cells
+    when this or another chip reads the stack, so also within a tick."""
+    while True:
+        line = sys.stdin.readline()
+        if not line.startswith("cell "):
+            return line
+        _, address, *value = line.split()
+        try:
+            cell = chip.cell(float.fromhex(address))
+            if value:
+                chip.stack[cell] = float.fromhex(value[0])
+            print(chip.stack[cell].hex(), flush=True)
+        except (Fault, ValueError, OverflowError) as e:
+            print(f"! {e}", flush=True)
+
 TOKEN = re.compile(r'HASH\("[^"]*"\)|#.*|[^\s#]+')
 
 
 def ask(*words):
     print(*[w.hex() if isinstance(w, float) else w for w in words], flush=True)
-    answer = sys.stdin.readline()
+    answer = read_line()
     if not answer:
         sys.exit()
     if answer.startswith("! "):
@@ -74,6 +93,11 @@ class SimChip(Chip):
             "sb": (3, lambda: ask("batchset", v(a[0]), "-", a[1], v(a[2]))),
             "sbn": (4, lambda: ask("batchset", v(a[0]), v(a[1]), a[2],
                                    v(a[3]))),
+            "get": (3, lambda: self.stack[self.cell(v(a[2]))]
+                    if a[1] == "db" else ask("stack", dev(a[1]), v(a[2]))),
+            "getd": (3, lambda: ask("stack", v(a[1]), v(a[2]))),
+            "put": (3, lambda: ask("stack", dev(a[0]), v(a[1]), v(a[2]))),
+            "putd": (3, lambda: ask("stack", v(a[0]), v(a[1]), v(a[2]))),
             "rand": (1, lambda: ask("rand")),
             "sleep": (1, lambda: v(a[0])),
         }
@@ -87,7 +111,7 @@ class SimChip(Chip):
         result = run()
         if op == "sleep":
             return result
-        if op not in ("s", "ss", "sb", "sbn"):
+        if op not in ("s", "ss", "sb", "sbn", "put", "putd"):
             self.regs[self.reg(a[0])] = float(result)
         return None
 
@@ -122,6 +146,7 @@ def problem(text):
 
 
 def main():
+    global chip
     try:
         with open(sys.argv[1]) as f:
             text = f.read()
@@ -129,7 +154,7 @@ def main():
     except OSError as e:
         text, bad = "", str(e)
     chip = SimChip(text)
-    while sys.stdin.readline():
+    while read_line():
         print(f"fault {bad}" if bad else chip.tick(), flush=True)
 
 

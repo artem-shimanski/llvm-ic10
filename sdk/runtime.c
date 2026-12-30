@@ -3,7 +3,10 @@
  *
  * Virtual devices live here. The program runs in one of two ways: natively, on
  * a thread that takes turns with the scenario, or as IC10 text in chip.py,
- * which asks for device access over a pipe. Both use the same devices. */
+ * which asks for device access over a pipe. Both use the same devices.
+ *
+ * A project has several programs, which its main adds with sim_add_chip. They
+ * run one after another within a tick, in an order that changes. */
 #define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
 #define IC10_RUNTIME
@@ -20,6 +23,7 @@
 #undef random
 
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -38,6 +42,11 @@
 #define NATIVE_CPU_SECONDS 10
 #endif
 
+/* Package.swift cannot pass -ffp-contract=off. */
+#ifdef __clang__
+#pragma STDC FP_CONTRACT OFF
+#endif
+
 extern int ic10_main(void);
 
 /* ---- Devices ---- */
@@ -51,6 +60,9 @@ struct property {
 
 struct sim_device {
   char *prefab, *name;
+  sim_chip *chip; /* the chip in this housing */
+  sim_chip *owner; /* a port or the housing of a chip in a project */
+  int port;        /* with an owner: which one */
   bool lenient; /* made by the simulator: values that are not set read as 0 */
   double prefab_hash, name_hash, id;
   struct property *properties;
@@ -60,13 +72,39 @@ struct sim_device {
 
 static sim_device *devices;
 #define PORTS 7
-static sim_device *ports[PORTS]; /* d0..d5, db: the connected devices */
-/* What d0..d5 and db point to: only their addresses matter. */
-static sim_device handles[PORTS];
-sim_device *const d0 = &handles[0], *const d1 = &handles[1],
-                  *const d2 = &handles[2], *const d3 = &handles[3],
-                  *const d4 = &handles[4], *const d5 = &handles[5],
-                  *const db = &handles[6];
+
+struct sim_chip {
+  const char *name;    /* null for the program that is not in a project */
+  const char *program; /* the name of its type or function in the source */
+  void (*run)(void *);
+  void *context;
+  sim_device *ports[PORTS]; /* d0..d5, db: the connected devices */
+  /* What d0..d5 and db point to: only their addresses matter. */
+  sim_device handles[PORTS];
+  /* What it has published, in a native run. */
+  void *value;
+  int size;
+  char *type;
+  const char *file; /* the compiled program, null for the native run */
+  FILE *to, *from;  /* chip.py */
+  pthread_t thread;
+  bool started;
+  int operations;
+  int most_lines;
+  int sleeping; /* ticks to skip */
+  bool returned, limit_reported;
+};
+
+/* The program that is not in a project. */
+static sim_chip only;
+sim_device *const d0 = &only.handles[0], *const d1 = &only.handles[1],
+                  *const d2 = &only.handles[2], *const d3 = &only.handles[3],
+                  *const d4 = &only.handles[4], *const d5 = &only.handles[5],
+                  *const db = &only.handles[6];
+static sim_chip **chips;
+static int chip_count;
+static sim_chip *current;  /* the chip that has its turn */
+static sim_chip *log_chip; /* the last one in the open log line */
 static const char *const port_names[PORTS] = {"d0", "d1", "d2", "d3",
                                               "d4", "d5", "db"};
 static double next_id = 1001;
@@ -125,8 +163,15 @@ static struct property *find(sim_device *d, int slot, const char *type) {
 
 static const char *describe(sim_device *d, int slot) {
   static char text[300];
-  int n = snprintf(text, sizeof text, "%s", d->prefab);
-  if (d->name && n < (int)sizeof text)
+  int n;
+  if (d->owner && d->owner == current)
+    n = snprintf(text, sizeof text, "%s", port_names[d->port]);
+  else if (d->owner)
+    n = snprintf(text, sizeof text, "%s of %s", port_names[d->port],
+                 d->owner->name);
+  else
+    n = snprintf(text, sizeof text, "%s", d->prefab);
+  if (d->name && !d->owner && n < (int)sizeof text)
     n += snprintf(text + n, sizeof text - n, " \"%s\"", d->name);
   if (slot >= 0 && n < (int)sizeof text)
     snprintf(text + n, sizeof text - n, " slot %d", slot);
@@ -159,7 +204,7 @@ static struct property *add_property(sim_device *d, int slot,
   return p;
 }
 
-/* Names for numbers of logic types. README.md has the same list. */
+/* Names for numbers of logic types. guide/devices.md has the same list. */
 static const char *type_name(const char *type) {
   static const struct {
     int number;
@@ -279,7 +324,7 @@ static bool on_port(const char *port, sim_device **out) {
   int i = port_index(port);
   if (i < 0)
     return fail("port %s is not supported here, use d0..d5 or db", port);
-  *out = ports[i];
+  *out = current->ports[i];
   return true;
 }
 
@@ -303,9 +348,12 @@ static bool chip_set(sim_device *d, int slot, const char *type, double v) {
     return false;
   if (log_level == WRITES || (log_level == CHANGES && !same)) {
     if (line_open)
-      printf(", ");
+      printf(log_chip == current ? ", " : "; ");
     else
       printf("  tick %d (%.1f s): ", ticks + 1, (ticks + 1) * SIM_TICK_SECONDS);
+    if (current->name && (!line_open || log_chip != current))
+      printf("%s: ", current->name);
+    log_chip = current;
     printf("%s %s = %.10g", describe(d, slot), type, v);
     line_open = true;
   }
@@ -352,10 +400,14 @@ static bool batch_set(double prefab, const double *name, const char *type,
 }
 
 /* The same sequence in every run, so that failures can be repeated. */
+static uint32_t next_state(uint32_t x) {
+  x ^= x << 13;
+  x ^= x >> 17;
+  return x ^ x << 5;
+}
+
 static double next_random(void) {
-  random_state ^= random_state << 13;
-  random_state ^= random_state >> 17;
-  random_state ^= random_state << 5;
+  random_state = next_state(random_state);
   return random_state / 4294967296.0;
 }
 
@@ -369,22 +421,16 @@ struct turn {
   int lines;      /* chip.py only */
 };
 
-static const char *chip_file; /* null for the native run */
-static int most_lines;
-static int sleeping; /* ticks to skip */
-static bool returned, limit_reported;
-
 /* ---- The native chip ---- */
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
-static bool started, chip_turn;
-static pthread_t chip_id;
+static sim_chip *turn; /* the chip that may run, null for the scenario */
 static struct turn native_turn;
-static int operations;
 
 static bool on_chip_thread(void) {
-  return started && pthread_equal(pthread_self(), chip_id);
+  return current && current->started &&
+         pthread_equal(pthread_self(), current->thread);
 }
 
 static void only_on_chip(void) {
@@ -396,46 +442,47 @@ static void only_on_chip(void) {
 
 /* Called on the chip thread: ends the turn and waits for the next one. */
 static void end_turn(enum event event, double seconds) {
+  sim_chip *self = current;
   pthread_mutex_lock(&lock);
   native_turn.event = event;
   native_turn.seconds = seconds;
-  chip_turn = false;
+  turn = NULL;
   pthread_cond_broadcast(&changed);
-  while (!chip_turn)
+  while (turn != self)
     pthread_cond_wait(&changed, &lock);
   pthread_mutex_unlock(&lock);
 }
 
-static void *chip_thread(void *unused) {
-  (void)unused;
-  pthread_mutex_lock(&lock); /* until chip_id is written */
+static void *chip_thread(void *chip) {
+  sim_chip *self = chip;
+  pthread_mutex_lock(&lock); /* until self->thread is written */
   pthread_mutex_unlock(&lock);
-  ic10_main();
+  self->run(self->context);
   end_turn(RETURNED, 0); /* the scenario never gives another turn */
   return NULL;
 }
 
 static struct turn native_run(void) {
-  operations = 0;
+  current->operations = 0;
   clock_t start = clock();
   pthread_mutex_lock(&lock);
-  chip_turn = true;
-  if (!started) {
-    int e = pthread_create(&chip_id, NULL, chip_thread, NULL);
+  turn = current;
+  if (!current->started) {
+    int e = pthread_create(&current->thread, NULL, chip_thread, current);
     if (e) {
       fprintf(stderr, "pthread_create: %s\n", strerror(e));
       exit(2);
     }
-    started = true;
+    current->started = true;
   }
   pthread_cond_broadcast(&changed);
-  while (chip_turn) {
+  while (turn) {
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);
     until.tv_sec += 1;
     pthread_cond_timedwait(&changed, &lock, &until);
     /* Processor time, so that a pause in a debugger does not count. */
-    if (chip_turn &&
+    if (turn &&
         (double)(clock() - start) / CLOCKS_PER_SEC > NATIVE_CPU_SECONDS) {
       native_turn.event = FAULT;
       fail("no yield, sleep or device access for %d s: an endless loop?",
@@ -452,9 +499,9 @@ static struct turn native_run(void) {
  * program that polls a device without yield. */
 static void spend(void) {
   only_on_chip();
-  if (operations == LINES_PER_TICK)
+  if (current->operations == LINES_PER_TICK)
     end_turn(LIMIT, 0);
-  ++operations;
+  ++current->operations;
 }
 
 static void need(const char *file, int line, bool ok) {
@@ -632,6 +679,54 @@ double __ic10_load_batch_slot(double prefab, int slot, const char *type,
                             mode);
 }
 double __ic10_hash(const char *text) { return sim_hash(text); }
+
+static bool need_stack(sim_device *d, sim_chip **out) {
+  *out = d->chip;
+  return *out || fail("%s has no chip to read from: connect the housing of "
+                      "another chip",
+                      describe(d, -1));
+}
+
+void __ic10_publish(const void *value, int size, const char *type) {
+  spend();
+  if (!current->type || strcmp(current->type, type)) {
+    need(NULL, 0,
+         !current->type || fail("a chip can publish values of one type only"));
+    current->value = checked(malloc(size + 1));
+    current->type = checked(strdup(type));
+    current->size = size;
+  }
+  memcpy(current->value, value, size);
+}
+
+static int fetch(sim_device *d, void *out, int size, const char *type) {
+  sim_chip *from = NULL;
+  if (!d)
+    return 0;
+  need(NULL, 0, need_stack(d, &from));
+  if (!from->type || strcmp(from->type, type) || from->size != size)
+    return 0;
+  memcpy(out, from->value, size);
+  return 1;
+}
+
+int __ic10_fetch(int port, void *out, int size, const char *type) {
+  spend();
+  char text[16];
+  sim_device *d = NULL;
+  need(NULL, 0, on_port(port_text(port, text), &d));
+  return fetch(d, out, size, type);
+}
+
+int __ic10_fetch_id(double id, void *out, int size, const char *type) {
+  spend();
+  sim_device *d = NULL;
+  if (!(id > 0))
+    return 0;
+  need(NULL, 0, need_id(id, &d));
+  return fetch(d, out, size, type);
+}
+
 void __ic10_yield(void) { ic10_yield(); }
 void __ic10_sleep(double seconds) { ic10_sleep(seconds); }
 double __ic10_random(void) { return ic10_random(); }
@@ -656,9 +751,7 @@ static const char *next_to_this_file(const char *name) {
 #endif
 #endif
 
-static FILE *to_chip, *from_chip;
-
-static void start_chip(void) {
+static void start_chip(sim_chip *c) {
   int in[2], out[2];
   if (pipe(in) || pipe(out)) {
     perror("pipe");
@@ -678,14 +771,38 @@ static void start_chip(void) {
     close(in[1]);
     close(out[0]);
     close(out[1]);
-    execlp(IC10_PYTHON, IC10_PYTHON, IC10_CHIP, chip_file, (char *)NULL);
+    execlp(IC10_PYTHON, IC10_PYTHON, IC10_CHIP, c->file, (char *)NULL);
     perror(IC10_PYTHON);
     _exit(127);
   }
   close(in[0]);
   close(out[1]);
-  to_chip = checked(fdopen(in[1], "w"));
-  from_chip = checked(fdopen(out[0], "r"));
+  c->to = checked(fdopen(in[1], "w"));
+  c->from = checked(fdopen(out[0], "r"));
+  /* The chips that start later must not keep this one alive. */
+  fcntl(in[1], F_SETFD, FD_CLOEXEC);
+  fcntl(out[0], F_SETFD, FD_CLOEXEC);
+}
+
+/* A cell in the stack of another chip, or of the same one. chip.py answers this
+ * between its ticks and while it waits for an answer itself. */
+static bool cell(sim_device *d, const char *address, const char *value,
+                 double *v) {
+  sim_chip *c;
+  char line[600];
+  if (!need_stack(d, &c))
+    return false;
+  if (!c->to)
+    start_chip(c);
+  fprintf(c->to, value ? "cell %s %s\n" : "cell %s\n", address, value);
+  fflush(c->to);
+  if (!fgets(line, sizeof line, c->from))
+    return fail("chip.py has stopped");
+  line[strcspn(line, "\n")] = 0;
+  if (line[0] == '!')
+    return fail("%.500s", line + 2);
+  *v = strtod(line, NULL);
+  return true;
 }
 
 /* Device operands are ports or ReferenceIds, absent operands are "-". */
@@ -708,6 +825,8 @@ static bool serve(char **w, int n, double *v) {
   if (!strcmp(w[0], "set") && n == 5)
     return target(w[1], &d) && slot_operand(w[2], &slot) &&
            chip_set(d, slot, type_name(w[3]), strtod(w[4], NULL));
+  if (!strcmp(w[0], "stack") && (n == 3 || n == 4))
+    return target(w[1], &d) && cell(d, w[2], n == 4 ? w[3] : NULL, v);
   if (!strcmp(w[0], "connected") && n == 2) {
     bool ok = w[1][0] != 'd' || on_port(w[1], &d);
     if (w[1][0] != 'd')
@@ -734,8 +853,11 @@ static bool serve(char **w, int n, double *v) {
 static struct turn chip_run(void) {
   struct turn t = {FAULT, 0, 0};
   char line[600];
-  if (!to_chip)
-    start_chip();
+  FILE *to_chip, *from_chip;
+  if (!current->to)
+    start_chip(current);
+  to_chip = current->to;
+  from_chip = current->from;
   fputs("tick\n", to_chip);
   fflush(to_chip);
   while (fgets(line, sizeof line, from_chip)) {
@@ -778,6 +900,7 @@ static int scenario_count;
 __attribute__((weak)) void ic10_simulation(void) {}
 static void (*block)(void) = ic10_simulation;
 static bool in_block;
+static bool failed;
 
 void sim_register_block(void (*run)(void)) { block = run; }
 
@@ -790,6 +913,7 @@ void sim_register(const char *name, void (*run)(void)) {
 
 void sim_fail(const char *file, int line, const char *format, ...) {
   va_list args;
+  failed = true;
   end_line();
   printf("  after tick %d (%.1f s): ", ticks, sim_time());
   if (file)
@@ -819,6 +943,82 @@ void sim_check_near(const char *file, int line, const char *text, double a,
     sim_fail(file, line, "%s is %.10g, not %.10g +- %g", text, a, b, tolerance);
 }
 
+/* ---- Chips ---- */
+
+static void make_ports(sim_chip *c, const char *housing) {
+  for (int i = 0; i < PORTS; ++i) {
+    bool is_housing = c->name && i == PORTS - 1;
+    sim_device *d = is_housing ? sim_add(housing, c->name)
+                               : sim_add(port_names[i], NULL);
+    d->lenient = true;
+    d->owner = c->name ? c : NULL;
+    d->port = i;
+    c->ports[i] = d;
+  }
+  c->ports[PORTS - 1]->chip = c;
+  chips = checked(realloc(chips, (chip_count + 1) * sizeof *chips));
+  chips[chip_count++] = c;
+}
+
+/* --chip NAME=FILE of a project. */
+static const char *chip_files[64];
+static int file_count;
+static int given_length; /* --ticks */
+
+static void finish(const char *name);
+
+static void finish_project(void) {
+  if (!failed) {
+    end_line();
+    finish("simulation");
+  }
+}
+
+sim_chip *sim_start_chip(const char *name, const char *program,
+                         const char *housing, void (*run)(void *),
+                         void *context) {
+  sim_chip *c = checked(calloc(1, sizeof *c));
+  if (ticks)
+    sim_fail(NULL, 0, "add all chips before the first tick");
+  if (chip_count == 64)
+    sim_fail(NULL, 0, "too many chips");
+  if (chip_count && !chips[0]->name)
+    sim_fail(NULL, 0, "chips are added in the main of a project: see README.md");
+  if (!chip_count) {
+    if (log_level == QUIET)
+      log_level = CHANGES;
+    atexit(finish_project);
+  }
+  c->program = checked(strdup(program));
+  c->name = checked(strdup(name ? name : program));
+  c->run = run;
+  c->context = context;
+  size_t n = strlen(program);
+  for (int i = 0; i < file_count; ++i)
+    if (!strncmp(chip_files[i], program, n) && chip_files[i][n] == '=')
+      c->file = chip_files[i] + n + 1;
+  if (file_count && !c->file)
+    sim_fail(NULL, 0, "no compiled program for %s: give all of them or none",
+             program);
+  make_ports(c, housing ? housing : "StructureCircuitHousing");
+  return c;
+}
+
+static void run_function(void *function) {
+  void (*run)(void);
+  memcpy(&run, function, sizeof run);
+  run();
+}
+
+sim_chip *sim_start_function(const char *name, const char *program,
+                             void (*run)(void)) {
+  void *copy = checked(malloc(sizeof run));
+  memcpy(copy, &run, sizeof run);
+  return sim_start_chip(name, program, NULL, run_function, copy);
+}
+
+int sim_length(int length) { return given_length ? given_length : length; }
+
 sim_device *sim_add(const char *prefab, const char *name) {
   sim_device *d = checked(calloc(1, sizeof *d)), **end = &devices;
   d->prefab = checked(strdup(prefab));
@@ -831,28 +1031,46 @@ sim_device *sim_add(const char *prefab, const char *name) {
   return *end = d;
 }
 
-static int handle_index(sim_device *d) {
+/* The port that a handle stands for, or null if it is a device. */
+static sim_device **handle_port(sim_device *d, const char **name) {
+  for (int c = -1; c < chip_count; ++c) {
+    sim_chip *chip = c < 0 ? &only : chips[c];
+    for (int i = 0; i < PORTS; ++i)
+      if (d == &chip->handles[i]) {
+        if (chip == &only && chip_count && chips[0]->name)
+          sim_fail(NULL, 0, "%s of which chip? Use sim_port, in Swift the "
+                            "result of Sim.chip", port_names[i]);
+        *name = port_names[i];
+        return &chip->ports[i];
+      }
+  }
+  return NULL;
+}
+
+sim_device *sim_port(sim_chip *chip, sim_device *port) {
   for (int i = 0; i < PORTS; ++i)
-    if (d == &handles[i])
-      return i;
-  return -1;
+    if (port == &only.handles[i])
+      return &chip->handles[i];
+  sim_fail(NULL, 0, "sim_port needs a port: d0..d5 or db");
 }
 
 /* The device behind a port or the device itself. */
 static sim_device *resolve(sim_device *d) {
-  int i = handle_index(d);
-  if (i >= 0 && !ports[i])
-    sim_fail(NULL, 0, "nothing is connected to %s", port_names[i]);
+  const char *name;
+  sim_device **port = handle_port(d, &name);
+  if (port && !*port)
+    sim_fail(NULL, 0, "nothing is connected to %s", name);
   if (!d)
     sim_fail(NULL, 0, "sim_get or sim_set of a null device");
-  return i < 0 ? d : ports[i];
+  return port ? *port : d;
 }
 
 void sim_connect(sim_device *port, sim_device *d) {
-  int i = handle_index(port);
-  if (i < 0)
+  const char *name;
+  sim_device **place = handle_port(port, &name);
+  if (!place)
     sim_fail(NULL, 0, "sim_connect needs a port: d0..d5 or db");
-  ports[i] = d ? resolve(d) : NULL;
+  *place = d ? resolve(d) : NULL;
 }
 
 /* Slot -1 is the device itself, as in the macros. */
@@ -879,34 +1097,51 @@ double sim_get_value(sim_device *d, int slot, const char *type) {
 int sim_ticks(void) { return ticks; }
 double sim_time(void) { return ticks * SIM_TICK_SECONDS; }
 
+static void run_chip(sim_chip *c) {
+  current = c;
+  if (c->sleeping) {
+    --c->sleeping;
+  } else if (!c->returned) {
+    struct turn t = c->file ? chip_run() : native_run();
+    if (t.lines > c->most_lines)
+      c->most_lines = t.lines;
+    if (t.event == FAULT) {
+      sim_fail(NULL, 0, "%s%sthe chip has stopped: %s", c->name ? c->name : "",
+               c->name ? ": " : "", error);
+    } else if (t.event == RETURNED) {
+      c->returned = true;
+    } else if (t.event == SLEEP) {
+      /* The chip continues in the first tick after the time is over. */
+      double skip = ceil(t.seconds / SIM_TICK_SECONDS) - 1;
+      c->sleeping = skip > 0 ? skip < 1e9 ? (int)skip : 1000000000 : 0;
+    } else if (t.event == LIMIT && !c->limit_reported) {
+      c->limit_reported = true;
+      end_line();
+      printf("  tick %d: note: %s%s%d %s without yield, the rest of the tick is "
+             "lost\n",
+             ticks + 1, c->name ? c->name : "", c->name ? ": " : "",
+             LINES_PER_TICK, c->file ? "lines" : "device operations");
+    }
+  }
+  current = NULL;
+}
+
 void sim_tick(void) {
   if (in_block)
     sim_fail(NULL, 0,
              "sim_tick and sim_run are for SCENARIO: SIMULATION runs "
              "every tick by itself");
-  if (sleeping) {
-    --sleeping;
-  } else if (!returned) {
-    struct turn t = chip_file ? chip_run() : native_run();
-    if (t.lines > most_lines)
-      most_lines = t.lines;
-    if (t.event == FAULT) {
-      sim_fail(NULL, 0, "the chip has stopped: %s", error);
-    } else if (t.event == RETURNED) {
-      returned = true;
-    } else if (t.event == SLEEP) {
-      /* The chip continues in the first tick after the time is over. */
-      double skip = ceil(t.seconds / SIM_TICK_SECONDS) - 1;
-      sleeping = skip > 0 ? skip < 1e9 ? (int)skip : 1000000000 : 0;
-    } else if (t.event == LIMIT && !limit_reported) {
-      limit_reported = true;
-      end_line();
-      printf("  tick %d: note: %d %s without yield, the rest of the tick is "
-             "lost\n",
-             ticks + 1, LINES_PER_TICK,
-             chip_file ? "lines" : "device operations");
-    }
+  /* The game promises no order. This one is the same in every run. */
+  static uint32_t state = 88172645u;
+  static sim_chip *order[64];
+  for (int i = 0; i < chip_count; ++i) {
+    state = next_state(state);
+    int j = (int)(state % (uint32_t)(i + 1));
+    order[i] = order[j];
+    order[j] = chips[i];
   }
+  for (int i = 0; i < chip_count; ++i)
+    run_chip(order[i]);
   end_line();
   ++ticks;
 }
@@ -918,11 +1153,14 @@ void sim_run(int n) {
 
 /* ---- The program ---- */
 
-static void make_ports(void) {
-  for (int i = 0; i < PORTS; ++i) {
-    ports[i] = sim_add(port_names[i], NULL);
-    ports[i]->lenient = true;
-  }
+static void run_main(void *unused) {
+  (void)unused;
+  ic10_main();
+}
+
+static void make_only_chip(void) {
+  only.run = run_main;
+  make_ports(&only, NULL);
 }
 
 /* A misspelled name looks like a value that nobody has set. */
@@ -937,21 +1175,25 @@ static void report_unset(void) {
 static void finish(const char *name) {
   report_unset();
   printf("ok   %s: %d ticks, %.1f s", name, ticks, sim_time());
-  if (chip_file)
-    printf(", at most %d lines per tick", most_lines);
+  if (only.file)
+    printf(", at most %d lines per tick", only.most_lines);
+  else if (file_count)
+    for (int i = 0; i < chip_count; ++i)
+      printf("%s%s %d", i ? ", " : ", most lines per tick: ", chips[i]->name,
+             chips[i]->most_lines);
   printf("\n");
   fflush(stdout);
 }
 
 static void run_here(int i) {
-  make_ports();
+  make_only_chip();
   scenarios[i].run();
   finish(scenarios[i].name);
 }
 
 /* Without scenarios: the program and its SIMULATION block, if any. */
 static void run_program(int count) {
-  make_ports();
+  make_only_chip();
   while (count-- > 0) {
     in_block = true;
     block();
@@ -999,6 +1241,20 @@ __attribute__((weak)) int ic10_main(void) { return main(0, NULL); }
 #define main ic10_start
 #endif
 
+/* The options of a project, whose main is not the one below. The loaders of
+ * Linux and macOS give constructors the arguments of the process. */
+__attribute__((constructor)) static void read_options(int argc, char **argv) {
+  for (int i = 1; i < argc; ++i) {
+    if (!strcmp(argv[i], "--trace"))
+      log_level = WRITES;
+    else if (!strcmp(argv[i], "--ticks") && i + 1 < argc)
+      given_length = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--chip") && i + 1 < argc &&
+             strchr(argv[++i], '=') && file_count < 64)
+      chip_files[file_count++] = argv[i];
+  }
+}
+
 int main(int argc, char **argv) {
   int chosen[256], count = 0, length = 200;
   bool list = false;
@@ -1013,7 +1269,7 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[i], "--list")) {
       list = true;
     } else if (!strcmp(argv[i], "--chip") && i + 1 < argc) {
-      chip_file = argv[++i];
+      only.file = argv[++i];
     } else {
       int j = 0;
       while (j < scenario_count && strcmp(scenarios[j].name, argv[i]))

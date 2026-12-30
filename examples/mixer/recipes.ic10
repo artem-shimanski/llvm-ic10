@@ -1,0 +1,19 @@
+yield
+l r0 d0 Setting
+sne r1 r0 2
+sne r2 r0 1
+select r3 r2 0 2000
+select r3 r1 r3 5000
+sne r0 r0 3
+select r3 r0 r3 1500
+poke 1 0
+poke 2 r3
+select r3 r2 0 1200
+select r3 r1 r3 460
+select r3 r0 r3 1000
+poke 10 r3
+and r1 r1 r2
+and r0 r0 r1
+poke 18 r0
+poke 1 1960080109
+j 0

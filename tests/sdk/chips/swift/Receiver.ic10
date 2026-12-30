@@ -1,0 +1,40 @@
+yield
+sdse r0 d5
+beqz r0 15
+get r0 d5 1
+bne r0 1414510169 15
+get r0 d5 2
+get r1 d5 10
+get r2 d5 14
+get r3 d5 15
+s d0 Number r0
+s d0 Count r1
+seq r0 r2 1
+s d0 Mode r0
+s d0 Odd r3
+j 16
+s d0 Number -1
+move r0 -1
+lbn r1 HASH("StructureCircuitHousing") HASH("Sender 1") ReferenceId Maximum
+move r2 -1
+blez r1 25
+getd r3 r1 1
+bne r3 1414510169 25
+getd r2 r1 18
+getd r1 r1 26
+add r2 r2 r1
+s d1 Setting r2
+lbn r1 HASH("StructureCircuitHousingCompact") HASH("Sender 2") ReferenceId Maximum
+blez r1 31
+getd r2 r1 1
+bne r2 1414510169 31
+getd r0 r1 2
+s d1 Compact r0
+move r0 1
+lbn r1 HASH("StructureCircuitHousing") HASH("Nobody") ReferenceId Maximum
+blez r1 38
+getd r0 r1 1
+seq r0 r0 1414510169
+select r0 r0 0 1
+s d1 Missing r0
+j 0

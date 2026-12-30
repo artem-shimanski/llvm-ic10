@@ -43,6 +43,7 @@ using namespace llvm;
 static constexpr StringRef Prefix = "__ic10_";
 static constexpr StringRef HashName = "hash";
 static constexpr int HousingPort = -1;
+static constexpr int NamedPort = -2; // Device in sdk/swift/IC10.swift.
 
 // The instruction for a function, or an empty string. In place of the operands:
 //   %r  the result
@@ -66,6 +67,11 @@ static StringRef getInstruction(StringRef Function) {
       .Case("load_batch_named", "lbn %r %v %v %t %t")
       .Case("store_batch_named", "sbn %v %v %t %v")
       .Case("load_batch_slot", "lbs %r %v %v %t %t")
+      // Cells of the stack of another chip and of the own one. Only
+      // IC10Links.cpp makes these.
+      .Case("get", "get %r %p %v")
+      .Case("get_id", "getd %r %v %v")
+      .Case("poke", "poke %v %v")
       .Case("yield", "yield")
       .Case("sleep", "sleep %v")
       .Case("random", "rand %r")
@@ -169,6 +175,7 @@ static void adoptModule(Module &M, const DataLayout &Layout) {
 
 PreservedAnalyses IC10PreparePass::run(Module &M, ModuleAnalysisManager &) {
   adoptModule(M, Layout);
+  expandIC10Links(M);
   for (Function &F : M) {
     StringRef Name = getDeviceFunction(F);
     if (Name.empty())
@@ -180,9 +187,15 @@ PreservedAnalyses IC10PreparePass::run(Module &M, ModuleAnalysisManager &) {
       F.addFnAttr(Attribute::WillReturn);
     } else {
       F.setOnlyAccessesInaccessibleMemory();
+      if (Name.starts_with("get")) { // Fields that nobody uses cost nothing.
+        F.setOnlyReadsMemory();
+        F.addFnAttr(Attribute::WillReturn);
+      }
     }
     // Two calls that differ in a string must not become one call with a string
     // that is chosen at run time.
+    if (Name == "poke" || Name.starts_with("get"))
+      continue; // These have no strings.
     for (User *U : F.users())
       if (auto *Call = dyn_cast<CallBase>(U))
         Call->addFnAttr(Attribute::NoMerge);
@@ -195,6 +208,7 @@ PreservedAnalyses IC10PreparePass::run(Module &M, ModuleAnalysisManager &) {
   for (StringRef Name : {"llvm.used", "llvm.compiler.used"})
     if (GlobalVariable *Used = M.getNamedGlobal(Name))
       Used->eraseFromParent();
+  checkIC10SharedVariables(M);
   internalizeModule(M, [&](const GlobalValue &GV) { return &GV == Main; });
   // This lets variables of the program become registers.
   if (Main->use_empty())
@@ -298,6 +312,8 @@ void CallWriter::addPort(Value *V) {
     Text += 'b';
   else if (Port >= 0 && Port <= 5)
     Text += itostr(Port);
+  else if (Port == NamedPort)
+    error("a device that is chosen by name does not support ");
   else
     error("there is no port " + Twine(Port) + " for ");
 }

@@ -125,6 +125,7 @@ More programs are in `$IC10/examples`.
 | is something on the port | `is_connected(d0)` | `d0.isConnected` |
 | all devices of a kind, read | `load_batch("StructureBattery", Charge, Sum)` | `Devices("StructureBattery").load(.charge, .sum)` |
 | all devices of a kind, write | `store_batch("StructureWallHeater", On, 1)` | `Devices("StructureWallHeater").store(.on, 1)` |
+| one device by its label, no port | `load_named("StructureVolumePump", "Hot Pump", On)`, `store_named` | `let pump = Device("StructureVolumePump", named: "Hot Pump")`, `pump.on = true` |
 | only those with a label | `load_batch_named("StructureBattery", "Main", Charge, Sum)`, `store_batch_named` | `Devices("StructureBattery").named("Main")` |
 | the kind of the device on a port | `load_batch_hash(load(d2, PrefabHash), Charge, Sum)`, `store_batch_hash` | `Devices(prefabHash: d2.prefabHash)` |
 | device by ReferenceId | `load_id(id, On)`, `store_id(id, On, 1)` | `RemoteDevice(id: id).on` |
@@ -144,6 +145,65 @@ More programs are in `$IC10/examples`.
 - Reading a port with nothing on it, or a property that the device does not have, stops the chip. Test optional devices with `is_connected`.
 - If no device matches a batch read, `Average` is NaN and `Maximum` is minus infinity. Every comparison with NaN except `!=` is false: decide what the program should do then.
 - Switch heaters, pumps and the like with two thresholds, as in the example, or they flicker around one.
+
+## Several chips
+
+Use more than one chip when a program does not fit or when parts of it are useful alone. A folder with the files is a project. Examples: `$IC10/examples/swift/mixer`, `$IC10/examples/mixer` in C, `$IC10/tests/sdk/chips/cpp` in C++.
+
+```swift
+// Recipes.swift
+struct Recipes: Chip {
+  struct Output { var temperature, pressure: Double }
+  mutating func run() {
+    while true {
+      yield()
+      publish(Output(temperature: 750, pressure: 23_600))
+    }
+  }
+}
+
+// Dosing.swift
+struct Dosing: Chip {
+  let recipes = Link<Recipes>(d5)   // or Link<Recipes>(named: "Recipes"), without a port
+  mutating func run() {
+    while true {
+      yield()
+      guard let target = recipes.output else { continue }
+      d1.on = d0.temperature < target.temperature
+    }
+  }
+}
+
+// main.swift: only the simulation
+let recipes = Sim.chip(Recipes.self)
+let dosing = Sim.chip(Dosing.self)
+Sim.connect(dosing.d5, recipes.db)
+var room = 290.0
+Sim.run(ticks: 400) {
+  room += dosing.d1.on ? 1 : -0.2
+  dosing.d0.temperature = room
+}
+```
+
+| | Swift | C++ | C |
+|---|---|---|---|
+| a chip | `struct Dosing: Chip`, `mutating func run()` | `struct Dosing : Chip`, `void run()` | `CHIP(dosing) { ... }` |
+| publish | `publish(Output(...))` | `publish(Output{...})` | `publish(value)` |
+| read by port | `Link<Recipes>(d5)`, `.output` | `Link<Recipes> recipes{5}`, `.output()` | `receive(d5, &target)` |
+| read by label | `Link<Recipes>(named: "Recipes")` | `Link<Recipes> recipes{"Recipes"}` | `receive_named("Recipes", &target)` |
+| simulation | `Sim.chip`, `Sim.run(ticks:)` | `sim_add_chip<Dosing>("Dosing")`, `SIM_RUN(400)` | `sim_add_chip("Dosing", dosing)`, `SIM_RUN(400)` |
+
+```sh
+python3 "$IC10/sdk/sim.py" project --clang "$IC10/bin/clang"   # both runs, reports the first difference
+python3 "$IC10/sdk/build.py" project                           # project/NAME.ic10 for all chips and their lines
+```
+
+- The result is `nil` or false until the other chip has published something. Decide what is safe then, such as pumps off. A chip without power keeps its last value.
+- Call `publish` in one place of the loop: every call takes its own lines.
+- Keep the state in properties of the chip. Variables outside of the chips do not compile in a project.
+- There are no events. For a command publish a counter: a new number is a new command.
+- Tell the user which housing goes on which port, or which labels the housings need, and that every program goes into its own chip. After a change of `Output` both programs have to be replaced.
+- Reading the stack of another chip has not been tested in the game yet. Say so.
 
 ## Names
 
@@ -203,7 +263,7 @@ Measure after every step with `wc -l`; the effect depends on the program.
 4. Use `int` or `double` for counters, not `unsigned`: keeping it within 32 bits takes more lines at every step.
 5. In Swift, `--unchecked` for `swiftc.py` removes the checks for overflow: a small counter went from 22 lines to 10. Do that only if the numbers cannot get that large.
 6. Leave out conveniences: displays, statistics, optional devices. Ask the user which ones they can do without.
-7. Split the work between two chips. One can write a value into `Setting` of its own housing (`db`), and the other can read it when that housing is on one of its ports.
+7. Split the work between two chips, see [Several chips](#several-chips).
 
 ## When something goes wrong
 

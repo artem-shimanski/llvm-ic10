@@ -60,7 +60,8 @@ bool IC10RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
   Off.setImm(0);
 
   if (isIC10EntryFunction(MF.getFunction())) {
-    Base.ChangeToImmediate(IC10FirstCell + Offset);
+    Base.ChangeToImmediate(
+        getIC10FirstFreeCell(*MF.getFunction().getParent()) + Offset);
     if (MI.getOpcode() == IC10::LEA) {
       MI.setDesc(MF.getSubtarget().getInstrInfo()->get(IC10::MOVEI));
       MI.removeOperand(FIOperandNum + 1);

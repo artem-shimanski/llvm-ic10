@@ -630,9 +630,10 @@ bool IC10AsmPrinter::doFinalization(Module &M) {
       !Ctors->getInitializer()->isNullValue())
     Ctx.emitError("dynamic initialization of globals is not supported");
 
-  // Stack cells: frame of main, variables, then the call stack.
+  // Stack cells: published values, frame of main, variables, then the call stack.
   DenseMap<const GlobalValue *, uint64_t> Address;
-  uint64_t Cell = IC10FirstCell + (HasMain ? Functions[Main].StaticFrame : 0);
+  uint64_t Cell =
+      getIC10FirstFreeCell(M) + (HasMain ? Functions[Main].StaticFrame : 0);
   for (auto &[Var, Cells] : Vars) {
     Cell = alignTo(Cell, DL.getPreferredAlign(Var));
     Address[Var] = Cell;

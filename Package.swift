@@ -1,6 +1,10 @@
-// swift-tools-version:5.9
-// Runs programs on virtual devices from Xcode: open this folder, choose the
-// scheme of a program and press Run. The same without Xcode: swift run solar.
+// swift-tools-version:6.0
+// Two uses:
+//
+// - Runs programs on virtual devices from Xcode: open this folder, choose the
+//   scheme of a program and press Run. The same without Xcode: swift run solar.
+// - Gives the module IC10 to packages and Xcode projects of your own, see
+//   guide/own-project.md.
 import Foundation
 import PackageDescription
 
@@ -16,7 +20,14 @@ let programs = [
   "examples/swift/thermostat.swift",
 ]
 
-// The flags of sdk/sim.py.
+// Projects of several chips: folders with a main that plays the world. The scheme
+// gets the name of the folder, with -swift for Swift. These lists are separate
+// from the one above, because a folder says nothing about its language.
+let projects = ["examples/mixer"]
+let swiftProjects = ["examples/swift/mixer"]
+
+// The flags of sdk/sim.py. Only for the programs: SwiftPM does not take a version of
+// a package if a library in it has such flags.
 let flags = ["-ffp-contract=off", "-fsigned-char"]
 
 func target(_ program: String) -> Target {
@@ -44,19 +55,45 @@ func target(_ program: String) -> Target {
     cxxSettings: [.headerSearchPath(include), .unsafeFlags(flags)])
 }
 
+func cProject(_ path: String) -> Target {
+  let include = String(repeating: "../", count: path.split(separator: "/").count) + "include"
+  let settings = [CSetting.headerSearchPath(include), .define("IC10_PROJECT"), .unsafeFlags(flags)]
+  return .executableTarget(
+    name: String(path.split(separator: "/").last!), dependencies: ["IC10Runtime"],
+    path: path, exclude: programsIn(path), cSettings: settings,
+    cxxSettings: [.headerSearchPath(include), .define("IC10_PROJECT"), .unsafeFlags(flags)])
+}
+
+func swiftProject(_ path: String) -> Target {
+  .executableTarget(
+    name: String(path.split(separator: "/").last!) + "-swift", dependencies: ["IC10"],
+    path: path, exclude: programsIn(path),
+    // Variables that chips would share are errors, as in sdk/build.py.
+    swiftSettings: [.swiftLanguageMode(.v6)])
+}
+
+/// Compiled programs, only to avoid warnings about them.
+func programsIn(_ path: String) -> [String] {
+  let files = try? FileManager.default.contentsOfDirectory(
+    atPath: Context.packageDirectory + "/" + path)
+  return (files ?? []).filter { $0.hasSuffix(".ic10") }.sorted()
+}
+
 let package = Package(
   name: "llvm-ic10",
+  products: [.library(name: "IC10", targets: ["IC10"])],
   targets: [
     // The simulator.
     .target(
       name: "IC10Runtime", path: "sdk", exclude: ["swift"], sources: ["runtime.c"],
       publicHeadersPath: ".",
-      cSettings: [.headerSearchPath("../include"), .define("IC10_PACKAGE"),
-                  .unsafeFlags(flags)]),
+      cSettings: [.headerSearchPath("../include"), .define("IC10_PACKAGE")],
+      linkerSettings: [.linkedLibrary("m", .when(platforms: [.linux]))]),
     // The headers for Swift, from sdk/swift/module.modulemap.
     .systemLibrary(name: "IC10Modules", path: "sdk/swift"),
     // import IC10
     .target(
       name: "IC10", dependencies: ["IC10Runtime", "IC10Modules"], path: "sdk/swift",
       exclude: ["module.modulemap"]),
-  ] + programs.map(target))
+  ] + programs.map(target) + projects.map(cProject) + swiftProjects.map(swiftProject),
+  swiftLanguageModes: [.v5])

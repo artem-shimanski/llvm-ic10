@@ -3,6 +3,9 @@
 """Compiles a program in Swift to IC10.
 
 usage: swiftc.py examples/swift/thermostat.swift [-o thermostat.ic10]
+       swiftc.py examples/swift/mixer [--chip Dosing] [-o folder]
+
+The second form is for a project of several chips and does the same as build.py.
 
 An unmodified Swift compiler makes LLVM IR for a 32-bit chip without an
 operating system (Embedded Swift), and clang with the IC10 target makes IC10 of
@@ -51,21 +54,32 @@ def build_module(cmd, out, extra=()):
                *extra] + sorted(glob.glob(os.path.join(MODULE, "*.swift"))))
 
 
+# In a project a variable outside of the chips would be one for all of them in the
+# simulator, and one for each in the game. Swift 6 does not let such code compile.
+PROJECT_FLAGS = ["-swift-version", "6"]
+
+
 def build_native(program, out, swiftc=None):
     """Objects for the simulator, in the directory `out`. The entry of the
-    program becomes `ic10_main`."""
+    program becomes `ic10_main`. For a project `program` is the list of its files,
+    and its main.swift is the entry of the process."""
     cmd = compiler(swiftc) + ["-g", "-Onone", "-wmo", "-I", MODULE]
     library = os.path.join(out, "devices.o")
     build_module(cmd, out, ["-emit-object", "-o", library])
     obj = os.path.join(out, "program.o")
-    run(cmd + ["-I", out, "-module-name", "Program", "-emit-object",
-               "-Xfrontend", "-entry-point-function-name",
-               "-Xfrontend", "ic10_main", program, "-o", obj])
+    if isinstance(program, list):
+        files = PROJECT_FLAGS + program
+    else:
+        files = ["-Xfrontend", "-entry-point-function-name",
+                 "-Xfrontend", "ic10_main", program]
+    run(cmd + ["-I", out, "-module-name", "Program", "-emit-object", *files,
+               "-o", obj])
     return [obj, library]
 
 
 def build_chip(program, out, clang=None, swiftc=None, unchecked=False):
-    """Writes the IC10 program to the file `out`."""
+    """Writes the IC10 program to the file `out`. `program` is a file or, for a
+    chip of a project, a list of files."""
     build = os.path.join(ROOT, "build", "swift-chip")
     cmd = compiler(swiftc) + [
         "-target", BORROWED_TARGET, "-enable-experimental-feature", "Embedded",
@@ -74,7 +88,8 @@ def build_chip(program, out, clang=None, swiftc=None, unchecked=False):
     build_module(cmd, build)
     ir = os.path.join(build, "program.ll")
     # Before LLVM's optimizer: that has to know the real target.
-    run(cmd + ["-I", build, "-module-name", "Program", "-emit-irgen", program,
+    files = PROJECT_FLAGS + program if isinstance(program, list) else [program]
+    run(cmd + ["-I", build, "-module-name", "Program", "-emit-irgen", *files,
                "-o", ir])
     run([clang or CLANG, "--target=ic10", "-Os", "-S", "-Wno-override-module",
          "-x", "ir", ir, "-o", out])
@@ -90,7 +105,13 @@ def main():
                     "release package or build/out/bin/clang")
     ap.add_argument("--unchecked", action="store_true", help="leave out the "
                     "tests for overflow and the like, which stop the chip")
+    ap.add_argument("--chip", metavar="NAME", help="only this chip of a project")
     args = ap.parse_args()
+    if os.path.isdir(args.program):
+        import build
+        sys.exit(build.main(sys.argv[1:]))
+    if args.chip:
+        ap.error("--chip needs the folder of a project")
     out = args.o or os.path.splitext(args.program)[0] + ".ic10"
     try:
         build_chip(args.program, out, args.clang, args.swiftc, args.unchecked)

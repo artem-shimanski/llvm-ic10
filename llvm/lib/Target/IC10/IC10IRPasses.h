@@ -25,6 +25,13 @@ public:
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &AM);
 };
 
+/// Replaces the functions that publish values for other chips and read them by
+/// accesses to single cells: see IC10Links.cpp.
+void expandIC10Links(Module &M);
+/// Reports variables that chips of one project would share in the simulator but
+/// not in the game. Does nothing without -mllvm -ic10-project.
+void checkIC10SharedVariables(Module &M);
+
 /// Reports a program that needs the heap once, not for every instruction of the
 /// allocator.
 class IC10CheckHeapPass : public RequiredPassInfoMixin<IC10CheckHeapPass> {

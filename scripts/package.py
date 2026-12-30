@@ -18,7 +18,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONTENTS = ["include", "sdk", "examples", "skills", "tests/ic10emu.py",
-            "Package.swift", "README.md", "LICENSE"]
+            "Package.swift", "README.md", "guide", "LICENSE"]
 # In the sources of LLVM. The second list is code from others that has its license
 # in a comment. The last one of them gets only into Clang for Windows.
 LICENSES = ["llvm/LICENSE.TXT", "clang/LICENSE.TXT",

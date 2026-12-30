@@ -1,0 +1,24 @@
+yield
+l r0 d0 Setting
+bne r0 1 8
+poke 1 0
+move r0 0
+move r1 1200
+move r2 2000
+j 19
+bne r0 2 14
+poke 1 0
+move r0 0
+move r1 460
+move r2 5000
+j 19
+poke 1 0
+seq r2 r0 3
+select r0 r2 0 1
+select r1 r2 1000 0
+select r2 r2 1500 0
+poke 2 r2
+poke 10 r1
+poke 18 r0
+poke 1 1722617185
+j 0

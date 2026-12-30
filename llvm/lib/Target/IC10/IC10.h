@@ -16,6 +16,7 @@ namespace llvm {
 class Function;
 class FunctionPass;
 class IC10TargetMachine;
+class Module;
 class ModulePass;
 class PassRegistry;
 
@@ -24,6 +25,11 @@ constexpr unsigned IC10StackCells = 512;
 /// First address handed out. Address 0 stays unused so that no object compares
 /// equal to a null pointer.
 constexpr unsigned IC10FirstCell = 1;
+/// Module flag: how many cells from there on the values take that the program
+/// publishes for other chips. See IC10Links.cpp.
+constexpr const char *IC10PublishedFlag = "ic10.published";
+/// The first cell for the data of the program itself.
+unsigned getIC10FirstFreeCell(const Module &M);
 /// Resolved by the asm printer to the first cell after all static data.
 constexpr const char *IC10StackStartSymbol = "__ic10_stack_start";
 

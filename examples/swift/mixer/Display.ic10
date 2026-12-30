@@ -1,0 +1,9 @@
+yield
+move r0 -1
+lbn r1 HASH("StructureCircuitHousing") HASH("Recipes") ReferenceId Maximum
+blez r1 7
+getd r2 r1 1
+bne r2 1722617185 7
+getd r0 r1 2
+sbn HASH("StructureConsoleLED5") HASH("Target") Setting r0
+j 0
